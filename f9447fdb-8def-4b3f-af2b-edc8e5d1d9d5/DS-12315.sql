@@ -151,3 +151,5 @@ select * from genesis2.sg_allocation_configuration
 where sg_alloc_config_id = 5108;
 
 select * from dash360.delete_sg_alloc_config(5108, 10107)
+
+
