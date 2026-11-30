@@ -113,7 +113,10 @@ OPTIONS (schema_name 'dwh', table_name 'd_option_series');
 
 
 IMPORT FOREIGN SCHEMA external_data LIMIT TO (occ_member_directory)
-FROM SERVER postgres_big_data
+FROM SERVER postgresbig_data_uat
 into staging;
-
+postgresbig_data_uat
+drop foreign table staging.occ_member_directory;
 select * from staging.occ_member_directory
+
+genesis2.auto_allocate_unallocated_trade
