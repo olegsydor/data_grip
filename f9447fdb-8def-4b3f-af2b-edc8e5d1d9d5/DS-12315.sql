@@ -152,4 +152,38 @@ where sg_alloc_config_id = 5108;
 
 select * from dash360.delete_sg_alloc_config(5108, 10107)
 
+select *
+into trash.so_sg_allocation_configuration
+from genesis2.sg_allocation_configuration
 
+
+select * from trash.so_sg_allocation_configuration
+where orig_sg_alloc_config_id is not null;
+
+
+update trash.so_sg_allocation_configuration
+set operation = 'C'
+where orig_sg_alloc_config_id is null
+and operation is null;
+
+update trash.so_sg_allocation_configuration sg
+set operation = 'U'
+-- select sg_alloc_config_id, orig_sg_alloc_config_id
+-- from trash.so_sg_allocation_configuration sg
+where sg.orig_sg_alloc_config_id is not null
+  and exists (select null
+              from trash.so_sg_allocation_configuration sgp
+              where sgp.sg_alloc_config_id = sg.orig_sg_alloc_config_id)
+  and sg.operation is null;
+
+
+select * from trash.so_sg_allocation_configuration sg
+where true
+  and sg.operation is null
+
+
+update trash.so_sg_allocation_configuration sg
+set operation = 'C'
+where true
+  and sg.operation is null
+  and is_deleted = 'N';
