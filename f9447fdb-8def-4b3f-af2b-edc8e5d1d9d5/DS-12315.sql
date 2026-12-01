@@ -153,37 +153,70 @@ where sg_alloc_config_id = 5108;
 select * from dash360.delete_sg_alloc_config(5108, 10107)
 
 select *
-into trash.so_sg_allocation_configuration
+into trash.sg_allocation_configuration_copy_20261201
 from genesis2.sg_allocation_configuration
 
 
 select * from trash.so_sg_allocation_configuration
 where orig_sg_alloc_config_id is not null;
 
-
-update trash.so_sg_allocation_configuration
+-- Початкова версія: orig_sg_alloc_config_id IS NULL: ставимо C, навіть якщо зараз is_deleted = 'Y'
+update genesis2.sg_allocation_configuration
 set operation = 'C'
 where orig_sg_alloc_config_id is null
 and operation is null;
 
-update trash.so_sg_allocation_configuration sg
+-- Наступна версія: є посилання на попередню; ставимо U, навіть якщо зараз is_deleted = 'Y'
+update genesis2.sg_allocation_configuration sg
 set operation = 'U'
--- select sg_alloc_config_id, orig_sg_alloc_config_id
--- from trash.so_sg_allocation_configuration sg
 where sg.orig_sg_alloc_config_id is not null
   and exists (select null
-              from trash.so_sg_allocation_configuration sgp
-              where sgp.sg_alloc_config_id = sg.orig_sg_alloc_config_id)
-  and sg.operation is null;
-
-
-select * from trash.so_sg_allocation_configuration sg
-where true
+              from genesis2.sg_allocation_configuration prv
+              where prv.sg_alloc_config_id = sg.orig_sg_alloc_config_id)
   and sg.operation is null
+  and sg.is_deleted = 'Y';
 
-
-update trash.so_sg_allocation_configuration sg
-set operation = 'C'
+-- U Для тих, що залишились і is_deleted = 'N'
+update genesis2.sg_allocation_configuration sg
+set operation = 'U'
 where true
   and sg.operation is null
   and is_deleted = 'N';
+
+-- Остання версія видалена, наступної версії / deletion audit row немає: Сам запис залишається C або U; додаємо окремий D-рядок
+insert into genesis2.sg_allocation_configuration (sg_alloc_config_id, sg_parent_account_id, sg_alloc_config_nickname,
+                                                  market_type,
+                                                  clearing_firm, occ_actionable_id, sg_sub_account_name,
+                                                  sg_mint_account, sg_bdr, sg_opt_brid, sg_equity_brid, db_create_time,
+                                                  delete_time, orig_sg_alloc_config_id, user_id, is_deleted,
+                                                  sg_sales_trader, sg_fund_id, sg_portfolio_id, operation)
+select nextval('sg_allocation_configuration_sg_alloc_config_id_seq'),
+       sg_parent_account_id,
+       sg_alloc_config_nickname,
+       market_type,
+       clearing_firm,
+       occ_actionable_id,
+       sg_sub_account_name,
+       sg_mint_account,
+       sg_bdr,
+       sg_opt_brid,
+       sg_equity_brid,
+       clock_timestamp(),
+       clock_timestamp(),
+       sg_alloc_config_id,
+       user_id,
+       'Y',
+       sg_sales_trader,
+       sg_fund_id,
+       sg_portfolio_id,
+       'D'
+from genesis2.sg_allocation_configuration sg
+where true
+  and sg.operation in ('C', 'U')
+  and sg.is_deleted = 'Y'
+  and not exists (select null
+                  from genesis2.sg_allocation_configuration nxt
+                  where nxt.orig_sg_alloc_config_id is not null
+                    and nxt.orig_sg_alloc_config_id = sg.sg_alloc_config_id);
+
+  and 'ЯКщо рядок в operation = C/U is deleted і не має наступного рядка, що посилався б на нього то створити новий i D'
