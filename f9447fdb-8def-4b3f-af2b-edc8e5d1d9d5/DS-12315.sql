@@ -220,3 +220,6 @@ where true
                     and nxt.orig_sg_alloc_config_id = sg.sg_alloc_config_id);
 
   and 'ЯКщо рядок в operation = C/U is deleted і не має наступного рядка, що посилався б на нього то створити новий i D'
+
+
+
