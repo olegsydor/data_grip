@@ -120,3 +120,5 @@ drop foreign table staging.occ_member_directory;
 select * from staging.occ_member_directory
 
 genesis2.auto_allocate_unallocated_trade
+
+
