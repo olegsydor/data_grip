@@ -80,3 +80,5 @@ INSERT INTO LIQUIDITY_INDICATOR
 values ('NBBO First Joiner', 'EPRL', 'N', 1, 3, to_date('27-04-26', 'DD-MM-YY'));
 
 commit
+
+select * from GENESIS2_QA_20100601.LIQUIDITY_INDICATOR
