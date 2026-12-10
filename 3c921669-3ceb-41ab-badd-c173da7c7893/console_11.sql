@@ -1651,3 +1651,6 @@ WHEN NOT MATCHED THEN
 
 
 commit
+
+select EXCHANGE_ID, count(*) from SO_LIQUIDITY_INDICATOR
+group by EXCHANGE_ID
