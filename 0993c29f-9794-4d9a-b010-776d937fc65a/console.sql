@@ -329,148 +329,179 @@ WHERE f.is_parent = 1;
 ANALYZE tmp_606_jpm_str_ord;
     --  street  ord  statuses  temp  table
     execute 'DROP  TABLE  IF  EXISTS  tmp_606_jpm_str_status;';
-    explain
-    create temp table tmp_606_jpm_str_status with (parallel_workers = 4)
-                                             ON COMMIT drop as
-    select sst.*
-    from (select ex.exec_date_id
-               , ex.exec_time
-               , ex.order_id
-               , ex.exec_id
-               , coalesce(tr.exch_exec_id, ex.exch_exec_id) as exch_exec_id
-               , ex.exec_broker
-               , ex.contra_broker
-               , ex.exec_type
-               , ex.order_status
-               , ex.last_qty
-               , ex.last_px
-               , ex.leaves_qty
-               , ex.cum_qty
-               --,  ex.is_busted  --,  ex.bust_qty
-               , coalesce(tr.is_busted, ex.is_busted)       as is_busted
-               , ex.bust_qty
-               , ex.last_mkt
-               , ex.exchange_id
-               , e.mic_code::varchar                        as mic_code
-               , ex.secondary_order_id
-               , ex.secondary_exch_exec_id
-               , ex.account_id
-               , ex.fix_message_id
-               , ex.auction_id
-               , ex.match_qty
-               , ex.match_px
-               , ex.internal_component_type
-               , os.order_status_description
-               , et.exec_type_description
-               , case
-                     when ex.order_status = '1' then 'L'
-                     when ex.order_status = '2' then 'F'
-                     when ex.exec_type in ('F', 'G') then 'F'
-                     when ex.order_status = '4' then 'C'
-                     when ex.order_status = '5' then 'C'
-                     when ex.order_status = '8' then 'Rj'
-            end                                             as ord_status
-               , ex.trade_liquidity_indicator
-               --  economics
-               , tr.payment_for_order_flow_received
-               , tr.payment_for_profit_sharing_received
-               , tr.rebate_received_for_order_execution
-               , tr.fee_paid_for_order_execution
-               , tr.net_fee_rebate
-               , tr.net_amount_paid_received
-               , tr.net_rate_per_share
-               --  for  trades  filter
-               , tr.trade_record_id
-               , tr.cmta                                    as ftr_cmta
-               , tr.exec_broker                             as ftr_exec_broker
-          from
-              tmp_606_jpm_str_ord s
-                  inner join lateral
-                  (
-                  select ex.exec_date_id
-                       , ex.exec_time
-                       , ex.order_id
-                       , ex.exec_id
-                       , ex.exch_exec_id
-                       , ex.exec_broker
-                       , ex.contra_broker
-                       , ex.exec_type
-                       , ex.order_status
-                       , ex.last_qty
-                       , ex.last_px
-                       , ex.leaves_qty
-                       , ex.cum_qty
-                       , ex.is_busted
-                       , ex.bust_qty
-                       , ex.last_mkt
-                       , ex.exchange_id
-                       , ex.secondary_order_id
-                       , ex.secondary_exch_exec_id
-                       , ex.account_id
-                       , ex.fix_message_id
-                       , ex.auction_id
-                       , ex.match_qty
-                       , ex.match_px
-                       , ex.internal_component_type
-                       , ex.trade_liquidity_indicator
-                  from dwh.execution ex
-                  where ex.order_id = s.order_id
-                    and ex.exec_date_id = s.status_date_id
-                    and ex.exec_date_id between :l_start_date_id and :l_end_date_id
-                    and (ex.order_status in ('1', '2', '4', '5', '8') or ex.exec_type in ('F', 'G'))
-                    and (ex.exec_type not in ('y')) --  suppress  of  showing  exec_type  =  y  for  the  orders  status  =  1  (DEVREQ-3980)
-                    and ex.is_parent_level = false
-                  --and  ex.is_parent_level  =  false
-                  limit 900000 --  per  one  street  order_id
-                  ) ex ON true
+   CREATE TEMP TABLE tmp_606_jpm_str_status
+WITH (parallel_workers = 4)
+-- ON COMMIT DROP
+    AS
 
-                  left join lateral
-                  (
-                  select tr.order_id
-                       , tr.secondary_order_id
-                       , tr.secondary_exch_exec_id
-                       , min(tr.is_busted) as                                                      is_busted
-                       , max(tr.cmta) filter (where tr.is_busted = 'N') as                         cmta
-                       , max(tr.exec_broker) filter (where tr.is_busted = 'N') as                  exec_broker
-                       , max(tr.exch_exec_id) filter (where tr.is_busted = 'N') as                 exch_exec_id
-                       --,  sum(coalesce(cm.atf_amount,0.0)  +  coalesce(cm.ttpf_amount,0.0)  +  coalesce(cm.trty_amount,0.0)  +  coalesce(cm.amtk_amount,0.0))  as  exchange_fees
-                       , max(tr.trade_record_id) filter (where tr.is_busted = 'N') as              trade_record_id
-                       -->  summarise  because  one  exec_id  can  be  splitted  to  several  different  trades
-                       , sum(ec.payment_for_order_flow_received)
-                         filter (where tr.is_busted = 'N') as                                      payment_for_order_flow_received
-                       , sum(ec.payment_for_profit_sharing_received)
-                         filter (where tr.is_busted = 'N') as                                      payment_for_profit_sharing_received
-                       , sum(ec.rebate_received_for_order_execution)
-                         filter (where tr.is_busted = 'N') as                                      rebate_received_for_order_execution
-                       , sum(ec.fee_paid_for_order_execution) filter (where tr.is_busted = 'N') as fee_paid_for_order_execution
-                       , sum(ec.net_fee_rebate) filter (where tr.is_busted = 'N') as               net_fee_rebate
-                       , sum(ec.net_amount_paid_received) filter (where tr.is_busted = 'N') as     net_amount_paid_received
-                       , avg(ec.net_rate_per_share) filter (where tr.is_busted = 'N') as           net_rate_per_share
-                  from dwh.flat_trade_record tr
-                           left join eod_reports.ihs_markit_606_economic_fields ec
-                                     on ec.trade_record_id = tr.trade_record_id
-                                         and
-                                        ec.date_id between :l_start_date_id and :l_end_date_id --  20210201  and  20210228
-                  --left  join  staging.stg_rpt_ihs_markit_606a_jpm_commis  cm
-                  --    on  tr.trade_record_id  =  cm.trade_record_id
-                  where 1 = 1
-                    and tr.date_id between :l_start_date_id and :l_end_date_id --  20210201  and  20210228
-                    and tr.date_id = ex.exec_date_id
-                    and tr.order_id = s.parent_order_id
-                    and tr.secondary_order_id = s.client_order_id
-                    and tr.secondary_exch_exec_id = ex.exch_exec_id
-                    and tr.is_busted = 'N'                                   --  we  can  remove  it  for  the  is_busted  field  if  needed
-                  group by tr.order_id, tr.secondary_order_id, tr.secondary_exch_exec_id
-                  limit 1
-                  ) tr on true
-                  left join dwh.d_exec_type et
-                            ON ex.exec_type = et.exec_type
-                  left join dwh.d_exchange e
-                            ON ex.exchange_id = e.exchange_id and e.is_active = true
-                  left join dwh.d_order_status os
-                            ON ex.order_status::varchar = os.order_status --and  os.is_active  =  true
-          where 1 = 1
-         ) sst;
+SELECT ex.exec_date_id,
+       ex.exec_time,
+       ex.order_id,
+       ex.exec_id,
+       COALESCE(tr.exch_exec_id, ex.exch_exec_id) AS exch_exec_id,
+       ex.exec_broker,
+       ex.contra_broker,
+       ex.exec_type,
+       ex.order_status,
+       ex.last_qty,
+       ex.last_px,
+       ex.leaves_qty,
+       ex.cum_qty,
+       COALESCE(tr.is_busted, ex.is_busted) AS is_busted,
+       ex.bust_qty,
+       ex.last_mkt,
+       ex.exchange_id,
+       e.mic_code::varchar AS mic_code,
+       ex.secondary_order_id,
+       ex.secondary_exch_exec_id,
+       ex.account_id,
+       ex.fix_message_id,
+       ex.auction_id,
+       ex.match_qty,
+       ex.match_px,
+       ex.internal_component_type,
+       os.order_status_description,
+       et.exec_type_description,
+
+       CASE
+           WHEN ex.order_status = '1' THEN 'L'
+           WHEN ex.order_status = '2' THEN 'F'
+           WHEN ex.exec_type IN ('F', 'G') THEN 'F'
+           WHEN ex.order_status = '4' THEN 'C'
+           WHEN ex.order_status = '5' THEN 'C'
+           WHEN ex.order_status = '8' THEN 'Rj'
+       END AS ord_status,
+
+       ex.trade_liquidity_indicator,
+
+       -- economics
+       tr.payment_for_order_flow_received,
+       tr.payment_for_profit_sharing_received,
+       tr.rebate_received_for_order_execution,
+       tr.fee_paid_for_order_execution,
+       tr.net_fee_rebate,
+       tr.net_amount_paid_received,
+       tr.net_rate_per_share,
+
+       -- for trades filter
+       tr.trade_record_id,
+       tr.cmta AS ftr_cmta,
+       tr.exec_broker AS ftr_exec_broker
+
+FROM tmp_606_jpm_str_ord s
+
+-- JOIN dwh.execution ex
+--     ON ex.order_id = s.order_id
+--    AND ex.exec_date_id = s.status_date_id
+--    AND ex.exec_date_id BETWEEN :l_start_date_id
+--                            AND :l_end_date_id
+--    AND (
+--           ex.order_status IN ('1', '2', '4', '5', '8')
+--        OR ex.exec_type IN ('F', 'G')
+--    )
+--    AND ex.exec_type <> 'y'
+--    AND ex.is_parent_level = FALSE
+JOIN LATERAL (
+    SELECT ex.exec_date_id,
+           ex.exec_time,
+           ex.order_id,
+           ex.exec_id,
+           ex.exch_exec_id,
+           ex.exec_broker,
+           ex.contra_broker,
+           ex.exec_type,
+           ex.order_status,
+           ex.last_qty,
+           ex.last_px,
+           ex.leaves_qty,
+           ex.cum_qty,
+           ex.is_busted,
+           ex.bust_qty,
+           ex.last_mkt,
+           ex.exchange_id,
+           ex.secondary_order_id,
+           ex.secondary_exch_exec_id,
+           ex.account_id,
+           ex.fix_message_id,
+           ex.auction_id,
+           ex.match_qty,
+           ex.match_px,
+           ex.internal_component_type,
+           ex.trade_liquidity_indicator
+
+    FROM dwh.execution ex
+
+    WHERE ex.order_id = s.order_id
+      AND ex.exec_date_id = s.status_date_id
+      AND ex.exec_date_id BETWEEN :l_start_date_id
+                              AND :l_end_date_id
+      AND (
+             ex.order_status IN ('1', '2', '4', '5', '8')
+          OR ex.exec_type IN ('F', 'G')
+      )
+      AND ex.exec_type <> 'y'
+      AND ex.is_parent_level = FALSE
+
+    OFFSET 0
+) ex ON TRUE
+LEFT JOIN LATERAL (
+    SELECT MIN(tr.is_busted) AS is_busted,
+           MAX(tr.cmta) AS cmta,
+           MAX(tr.exec_broker) AS exec_broker,
+           MAX(tr.exch_exec_id) AS exch_exec_id,
+           MAX(tr.trade_record_id) AS trade_record_id,
+
+           SUM(ec.payment_for_order_flow_received)
+               AS payment_for_order_flow_received,
+
+           SUM(ec.payment_for_profit_sharing_received)
+               AS payment_for_profit_sharing_received,
+
+           SUM(ec.rebate_received_for_order_execution)
+               AS rebate_received_for_order_execution,
+
+           SUM(ec.fee_paid_for_order_execution)
+               AS fee_paid_for_order_execution,
+
+           SUM(ec.net_fee_rebate)
+               AS net_fee_rebate,
+
+           SUM(ec.net_amount_paid_received)
+               AS net_amount_paid_received,
+
+           AVG(ec.net_rate_per_share)
+               AS net_rate_per_share
+
+    FROM dwh.flat_trade_record tr
+
+    LEFT JOIN eod_reports.ihs_markit_606_economic_fields ec
+        ON ec.trade_record_id = tr.trade_record_id
+       AND ec.date_id = tr.date_id
+       AND ec.date_id BETWEEN :l_start_date_id
+                          AND :l_end_date_id
+
+    WHERE ex.exec_type IN ('F', 'G')
+      AND tr.date_id BETWEEN :l_start_date_id
+                         AND :l_end_date_id
+      AND tr.date_id = ex.exec_date_id
+      AND tr.order_id = s.parent_order_id
+      AND tr.secondary_order_id = s.client_order_id
+      AND tr.secondary_exch_exec_id = ex.exch_exec_id
+      AND tr.is_busted = 'N'
+
+
+) tr ON TRUE
+
+LEFT JOIN dwh.d_exec_type et
+    ON ex.exec_type = et.exec_type
+
+LEFT JOIN dwh.d_exchange e
+    ON ex.exchange_id = e.exchange_id
+   AND e.is_active = TRUE
+
+LEFT JOIN dwh.d_order_status os
+    ON ex.order_status::varchar = os.order_status;
+    
     GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
     raise NOTICE 'l_row_cnt  =  %  ', l_row_cnt;
 ANALYZE tmp_606_jpm_fyc_both_ord;
@@ -1870,3 +1901,253 @@ WHERE tr.date_id BETWEEN :l_start_date_id
   AND tr.is_busted = 'N'
 
 LIMIT 100;
+
+SET enable_memoize = off;
+SET enable_bitmapscan = off;
+
+-- Повторити Test R
+BEGIN;
+
+SET LOCAL enable_memoize = off;
+
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+SELECT s.exec_id,
+       tr.*
+
+FROM tmp_606_test_exec s
+
+LEFT JOIN LATERAL (
+    SELECT MIN(tr.is_busted) AS is_busted,
+           MAX(tr.cmta) AS cmta,
+           MAX(tr.exec_broker) AS exec_broker,
+           MAX(tr.exch_exec_id) AS exch_exec_id,
+           MAX(tr.trade_record_id) AS trade_record_id,
+
+           SUM(ec.payment_for_order_flow_received)
+               AS payment_for_order_flow_received,
+
+           SUM(ec.payment_for_profit_sharing_received)
+               AS payment_for_profit_sharing_received,
+
+           SUM(ec.rebate_received_for_order_execution)
+               AS rebate_received_for_order_execution,
+
+           SUM(ec.fee_paid_for_order_execution)
+               AS fee_paid_for_order_execution,
+
+           SUM(ec.net_fee_rebate)
+               AS net_fee_rebate,
+
+           SUM(ec.net_amount_paid_received)
+               AS net_amount_paid_received,
+
+           AVG(ec.net_rate_per_share)
+               AS net_rate_per_share
+
+    FROM dwh.flat_trade_record tr
+
+    LEFT JOIN eod_reports.ihs_markit_606_economic_fields ec
+        ON ec.trade_record_id = tr.trade_record_id
+       AND ec.date_id = tr.date_id
+       AND ec.date_id BETWEEN :l_start_date_id
+                          AND :l_end_date_id
+
+    WHERE s.exec_type IN ('F', 'G')
+      AND tr.date_id BETWEEN :l_start_date_id
+                         AND :l_end_date_id
+      AND tr.date_id = s.exec_date_id
+      AND tr.order_id = s.parent_order_id
+      AND tr.secondary_order_id = s.client_order_id
+      AND tr.secondary_exch_exec_id = s.exch_exec_id
+      AND tr.is_busted = 'N'
+) tr ON TRUE;
+
+ROLLBACK;
+
+RESET enable_bitmapscan;
+RESET enable_memoize;
+
+
+SET enable_memoize = off;
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+CREATE TEMP TABLE tmp_606_jpm_str_status
+WITH (parallel_workers = 4)
+-- ON COMMIT DROP
+    AS
+
+SELECT ex.exec_date_id,
+       ex.exec_time,
+       ex.order_id,
+       ex.exec_id,
+       COALESCE(tr.exch_exec_id, ex.exch_exec_id) AS exch_exec_id,
+       ex.exec_broker,
+       ex.contra_broker,
+       ex.exec_type,
+       ex.order_status,
+       ex.last_qty,
+       ex.last_px,
+       ex.leaves_qty,
+       ex.cum_qty,
+       COALESCE(tr.is_busted, ex.is_busted) AS is_busted,
+       ex.bust_qty,
+       ex.last_mkt,
+       ex.exchange_id,
+       e.mic_code::varchar AS mic_code,
+       ex.secondary_order_id,
+       ex.secondary_exch_exec_id,
+       ex.account_id,
+       ex.fix_message_id,
+       ex.auction_id,
+       ex.match_qty,
+       ex.match_px,
+       ex.internal_component_type,
+       os.order_status_description,
+       et.exec_type_description,
+
+       CASE
+           WHEN ex.order_status = '1' THEN 'L'
+           WHEN ex.order_status = '2' THEN 'F'
+           WHEN ex.exec_type IN ('F', 'G') THEN 'F'
+           WHEN ex.order_status = '4' THEN 'C'
+           WHEN ex.order_status = '5' THEN 'C'
+           WHEN ex.order_status = '8' THEN 'Rj'
+       END AS ord_status,
+
+       ex.trade_liquidity_indicator,
+
+       -- economics
+       tr.payment_for_order_flow_received,
+       tr.payment_for_profit_sharing_received,
+       tr.rebate_received_for_order_execution,
+       tr.fee_paid_for_order_execution,
+       tr.net_fee_rebate,
+       tr.net_amount_paid_received,
+       tr.net_rate_per_share,
+
+       -- for trades filter
+       tr.trade_record_id,
+       tr.cmta AS ftr_cmta,
+       tr.exec_broker AS ftr_exec_broker
+
+FROM tmp_606_jpm_str_ord s
+
+-- JOIN dwh.execution ex
+--     ON ex.order_id = s.order_id
+--    AND ex.exec_date_id = s.status_date_id
+--    AND ex.exec_date_id BETWEEN :l_start_date_id
+--                            AND :l_end_date_id
+--    AND (
+--           ex.order_status IN ('1', '2', '4', '5', '8')
+--        OR ex.exec_type IN ('F', 'G')
+--    )
+--    AND ex.exec_type <> 'y'
+--    AND ex.is_parent_level = FALSE
+JOIN LATERAL (
+    SELECT ex.exec_date_id,
+           ex.exec_time,
+           ex.order_id,
+           ex.exec_id,
+           ex.exch_exec_id,
+           ex.exec_broker,
+           ex.contra_broker,
+           ex.exec_type,
+           ex.order_status,
+           ex.last_qty,
+           ex.last_px,
+           ex.leaves_qty,
+           ex.cum_qty,
+           ex.is_busted,
+           ex.bust_qty,
+           ex.last_mkt,
+           ex.exchange_id,
+           ex.secondary_order_id,
+           ex.secondary_exch_exec_id,
+           ex.account_id,
+           ex.fix_message_id,
+           ex.auction_id,
+           ex.match_qty,
+           ex.match_px,
+           ex.internal_component_type,
+           ex.trade_liquidity_indicator
+
+    FROM dwh.execution ex
+
+    WHERE ex.order_id = s.order_id
+      AND ex.exec_date_id = s.status_date_id
+      AND ex.exec_date_id BETWEEN :l_start_date_id
+                              AND :l_end_date_id
+      AND (
+             ex.order_status IN ('1', '2', '4', '5', '8')
+          OR ex.exec_type IN ('F', 'G')
+      )
+      AND ex.exec_type <> 'y'
+      AND ex.is_parent_level = FALSE
+
+    OFFSET 0
+) ex ON TRUE
+LEFT JOIN LATERAL (
+    SELECT MIN(tr.is_busted) AS is_busted,
+           MAX(tr.cmta) AS cmta,
+           MAX(tr.exec_broker) AS exec_broker,
+           MAX(tr.exch_exec_id) AS exch_exec_id,
+           MAX(tr.trade_record_id) AS trade_record_id,
+
+           SUM(ec.payment_for_order_flow_received)
+               AS payment_for_order_flow_received,
+
+           SUM(ec.payment_for_profit_sharing_received)
+               AS payment_for_profit_sharing_received,
+
+           SUM(ec.rebate_received_for_order_execution)
+               AS rebate_received_for_order_execution,
+
+           SUM(ec.fee_paid_for_order_execution)
+               AS fee_paid_for_order_execution,
+
+           SUM(ec.net_fee_rebate)
+               AS net_fee_rebate,
+
+           SUM(ec.net_amount_paid_received)
+               AS net_amount_paid_received,
+
+           AVG(ec.net_rate_per_share)
+               AS net_rate_per_share
+
+    FROM dwh.flat_trade_record tr
+
+    LEFT JOIN eod_reports.ihs_markit_606_economic_fields ec
+        ON ec.trade_record_id = tr.trade_record_id
+       AND ec.date_id = tr.date_id
+       AND ec.date_id BETWEEN :l_start_date_id
+                          AND :l_end_date_id
+
+    WHERE ex.exec_type IN ('F', 'G')
+      AND tr.date_id BETWEEN :l_start_date_id
+                         AND :l_end_date_id
+      AND tr.date_id = ex.exec_date_id
+      AND tr.order_id = s.parent_order_id
+      AND tr.secondary_order_id = s.client_order_id
+      AND tr.secondary_exch_exec_id = ex.exch_exec_id
+      AND tr.is_busted = 'N'
+
+
+) tr ON TRUE
+
+LEFT JOIN dwh.d_exec_type et
+    ON ex.exec_type = et.exec_type
+
+LEFT JOIN dwh.d_exchange e
+    ON ex.exchange_id = e.exchange_id
+   AND e.is_active = TRUE
+
+LEFT JOIN dwh.d_order_status os
+    ON ex.order_status::varchar = os.order_status;
+
+RESET enable_bitmapscan;
+RESET enable_memoize;
+
+SHOW enable_bitmapscan;
+SHOW enable_memoize;
+
+select * from tmp_606_jpm_str_status
