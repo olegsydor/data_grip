@@ -1166,3 +1166,125 @@ JOIN dwh.client_order so
 WHERE f.is_parent = 0;
 
 RESET enable_nestloop;
+
+SELECT reltuples::bigint AS estimated_rows,
+       relpages,
+       pg_size_pretty(pg_relation_size(oid)) AS table_size,
+       pg_size_pretty(pg_indexes_size(oid)) AS indexes_size
+FROM pg_class
+WHERE relname = 'client_order_202611';
+
+
+SELECT name, setting, unit
+FROM pg_settings
+WHERE name IN (
+    'work_mem',
+    'hash_mem_multiplier',
+    'random_page_cost',
+    'seq_page_cost',
+    'effective_cache_size',
+    'shared_buffers',
+    'max_parallel_workers_per_gather'
+)
+ORDER BY name;
+
+
+EXPLAIN
+SELECT f.order_id,
+       so.client_order_id
+FROM (
+    SELECT order_id
+    FROM tmp_606_jpm_fyc_both_ord
+    WHERE is_parent = 0
+    ORDER BY order_id
+    OFFSET 0
+) f
+JOIN dwh.client_order so
+    ON so.order_id = f.order_id
+   AND so.parent_order_id IS NOT NULL
+   AND so.create_date_id BETWEEN :l_start_date_id
+                             AND :l_end_date_id
+   AND so.trans_type <> 'F'
+   AND so.multileg_reporting_type IN ('1', '2');
+
+SELECT schemaname,
+       tablename,
+       attname,
+       n_distinct,
+       correlation
+FROM pg_stats
+WHERE tablename IN (
+    'tmp_606_jpm_fyc_both_ord',
+    'client_order_202611'
+)
+AND attname = 'order_id';
+
+CREATE TEMP TABLE tmp_606_test_order_ids AS
+SELECT order_id
+FROM tmp_606_jpm_fyc_both_ord
+WHERE is_parent = 0
+LIMIT 1000000;
+
+ANALYZE tmp_606_test_order_ids;
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+SELECT f.order_id,
+       so.client_order_id
+FROM tmp_606_test_order_ids f
+JOIN dwh.client_order so
+    ON so.order_id = f.order_id
+   AND so.parent_order_id IS NOT NULL
+   AND so.create_date_id BETWEEN :l_start_date_id
+                             AND :l_end_date_id
+   AND so.trans_type <> 'F'
+   AND so.multileg_reporting_type IN ('1', '2');
+
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+SELECT f.order_id,
+       so.client_order_id
+FROM (
+    SELECT order_id
+    FROM tmp_606_test_order_ids
+    ORDER BY order_id
+    OFFSET 0
+) f
+JOIN dwh.client_order so
+    ON so.order_id = f.order_id
+   AND so.parent_order_id IS NOT NULL
+   AND so.create_date_id BETWEEN :l_start_date_id
+                             AND :l_end_date_id
+   AND so.trans_type <> 'F'
+   AND so.multileg_reporting_type IN ('1', '2');
+
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+SELECT f.order_id,
+       so.client_order_id
+FROM (
+    SELECT order_id
+    FROM tmp_606_test_order_ids
+    ORDER BY order_id DESC
+    OFFSET 0
+) f
+JOIN dwh.client_order so
+    ON so.order_id = f.order_id
+   AND so.parent_order_id IS NOT NULL
+   AND so.create_date_id BETWEEN :l_start_date_id
+                             AND :l_end_date_id
+   AND so.trans_type <> 'F'
+   AND so.multileg_reporting_type IN ('1', '2');
+
+
+CREATE TEMP TABLE tmp_606_test_orders AS
+SELECT order_id,
+       parent_order_id
+FROM tmp_606_jpm_fyc_both_ord
+WHERE is_parent = 0
+LIMIT 1000000;
+
+ANALYZE tmp_606_test_orders;
+
+SELECT count(*) AS cnt,
+       count(DISTINCT parent_order_id) AS cnt_parent
+FROM tmp_606_test_orders;
