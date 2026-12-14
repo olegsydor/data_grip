@@ -554,9 +554,216 @@ select * from tmp_606_jpm_str_status
 
 
     execute 'DROP  TABLE  IF  EXISTS  tmp_606_jpm_src;';
-    create temp table tmp_606_jpm_src with (parallel_workers = 4)
---                                       ON COMMIT drop
-        as
+select * from tmp_606_jpm_src
+ CREATE TEMP TABLE tmp_606_jpm_src
+WITH (parallel_workers = 4)
+-- ON COMMIT DROP
+AS
+
+WITH active_exchange AS MATERIALIZED (
+    SELECT exchange_id,
+           last_mkt,
+           activ_exchange_code,
+           mic_code
+    FROM dwh.d_exchange
+    WHERE is_active
+      AND mic_code IS NOT NULL
+),
+
+map_em AS (
+    SELECT exchange_id,
+           MIN(mic_code) AS mic_code
+    FROM active_exchange
+    GROUP BY exchange_id
+),
+
+map_dlm AS (
+    SELECT last_mkt,
+           MIN(mic_code) AS mic_code
+    FROM active_exchange
+    WHERE last_mkt IS NOT NULL
+    GROUP BY last_mkt
+),
+
+map_direct AS (
+    SELECT lookup_key,
+           MIN(mic_code) AS mic_code
+    FROM (
+        SELECT exchange_id AS lookup_key,
+               mic_code
+        FROM active_exchange
+
+        UNION ALL
+
+        SELECT mic_code AS lookup_key,
+               mic_code
+        FROM active_exchange
+    ) m
+    WHERE lookup_key IS NOT NULL
+    GROUP BY lookup_key
+),
+
+map_activ AS MATERIALIZED (
+    SELECT k.activ_exchange_code,
+           m.mic_code
+    FROM (
+        SELECT DISTINCT activ_exchange_code
+        FROM active_exchange
+        WHERE activ_exchange_code IS NOT NULL
+    ) k
+
+    CROSS JOIN LATERAL (
+        SELECT de.mic_code
+        FROM dwh.d_exchange de
+        WHERE de.activ_exchange_code = k.activ_exchange_code
+          AND de.mic_code IS NOT NULL
+          AND de.is_active
+        LIMIT 1
+    ) m
+)
+
+SELECT
+       TO_CHAR(
+           TO_DATE(so.status_date_id::varchar, 'YYYYMMDD'),
+           'DD/MM/YYYY'
+       )::varchar AS trade_date,
+
+       TO_CHAR(
+           TO_DATE(so.create_date_id::varchar, 'YYYYMMDD'),
+           'DD/MM/YYYY'
+       )::varchar AS order_creation_date,
+
+       TO_CHAR(
+           so.create_time,
+           'HH24:MI:SS.MS'
+       )::varchar AS order_creation_time,
+
+       so.parent_client_order_id AS parent_order_id,
+       so.client_order_id AS order_id,
+       so.ex_destination,
+       so.instrument_id,
+       so.instrument_type_id,
+       so.sub_strategy_id,
+       so.sub_strategy_desc,
+       so.strtg_decision_reason_code,
+       so.exchange_id,
+       so.side,
+       so.open_close,
+       so.order_qty,
+       so.price,
+       so.stop_price,
+       so.order_type_id,
+       so.exec_instruction,
+       so.multileg_reporting_type,
+       so.time_in_force_id,
+       so.account_id,
+       so.trading_firm_id,
+       ss.order_status,
+
+       TO_CHAR(
+           ss.exec_time,
+           'DD/MM/YYYY'
+       )::varchar AS action_date,
+
+       TO_CHAR(
+           ss.exec_time,
+           'HH24:MI:SS.MS'
+       )::varchar AS action_time,
+
+       ss.exch_exec_id AS action_id,
+       ss.is_busted,
+
+       CASE
+           WHEN ss.order_status = '4'
+               THEN so.order_qty - ss.cum_qty
+           ELSE ss.last_qty
+       END AS action_qty,
+
+       ss.last_px AS execution_price,
+       ss.mic_code AS mic_code,
+
+       (
+           CASE
+               WHEN em.exchange_to IS NOT NULL
+                   THEN COALESCE(de_em.mic_code, em.exchange_to)
+
+               WHEN de.mic_code IS NOT NULL
+                   THEN de.mic_code
+
+               WHEN dlm.last_mkt IS NOT NULL
+                   THEN COALESCE(de_dlm.mic_code, dlm.last_mkt)
+
+               WHEN de_activ.mic_code IS NOT NULL
+                   THEN de_activ.mic_code
+
+               ELSE ss.last_mkt
+           END
+       )::varchar AS last_mkt_mic,
+
+       e.real_exchange_id,
+       ss.trade_liquidity_indicator,
+       so.client_id_text,
+       'N'::varchar AS further_routable_flag,
+       'N'::varchar AS ioi_flag,
+
+       (
+           CASE
+               WHEN ss.order_status = '5'
+                   THEN TO_CHAR(
+                       ss.exec_time,
+                       'YYYY-MM-DD  HH24:MI:SS.MS'
+                   )
+               ELSE NULL
+           END
+       )::varchar AS order_modified_ts,
+
+       ss.payment_for_order_flow_received::varchar,
+       ss.payment_for_profit_sharing_received::varchar,
+       ss.rebate_received_for_order_execution::varchar,
+       ss.fee_paid_for_order_execution::varchar,
+       ss.net_fee_rebate::varchar,
+       ss.net_amount_paid_received::varchar,
+       ss.net_rate_per_share::varchar,
+
+       'N' AS is_parent,
+       so.cmta,
+       ss.ftr_cmta,
+       so.opt_exec_broker_id,
+       so.fx_ex_destination,
+       so.target_location_id
+
+FROM tmp_606_jpm_str_ord so
+
+LEFT JOIN tmp_606_jpm_str_status ss
+    ON so.order_id = ss.order_id
+
+LEFT JOIN dwh.d_exchange e
+    ON so.exchange_id = e.exchange_id
+   AND e.is_active = TRUE
+
+LEFT JOIN staging.away_exchange_mapping em
+    ON ss.exchange_id = em.exchange_from
+   AND ss.last_mkt = em.exchange_code
+
+LEFT JOIN map_em de_em
+    ON de_em.exchange_id = em.exchange_to
+
+LEFT JOIN dwh.d_last_market dlm
+    ON ss.last_mkt = dlm.last_mkt
+
+LEFT JOIN map_dlm de_dlm
+    ON de_dlm.last_mkt = dlm.last_mkt
+
+LEFT JOIN map_activ de_activ
+    ON de_activ.activ_exchange_code = ss.last_mkt
+
+LEFT JOIN map_direct de
+    ON de.lookup_key = ss.last_mkt
+
+WHERE COALESCE(ss.order_status, '-1') <> '8';
+
+   insert into tmp_606_jpm_src
+
     select --to_char(to_date(po.status_date_id::varchar,'YYYYMMDD'),  'YYYY-MM-DD')::varchar  as  trade_date
               to_char(to_date(po.status_date_id::varchar, 'YYYYMMDD'), 'DD/MM/YYYY')::varchar    as trade_date
                --,  to_char(to_date(po.create_date_id::varchar,'YYYYMMDD'),  'YYYY-MM-DD')::varchar  as  order_creation_date
@@ -622,124 +829,6 @@ select * from tmp_606_jpm_str_status
                              ON po.exchange_id = e.exchange_id and e.is_active = true
           where coalesce(ps.order_status, '-1') <> '8';
 
-    EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
---     insert into tmp_606_jpm_src
-    select                                --to_char(to_date(so.status_date_id::varchar,'YYYYMMDD'),  'YYYY-MM-DD')::varchar  as  trade_date
-        to_char(to_date(so.status_date_id::varchar, 'YYYYMMDD'), 'DD/MM/YYYY')::varchar        as trade_date
-         , to_char(to_date(so.create_date_id::varchar, 'YYYYMMDD'),
-                   'DD/MM/YYYY')::varchar                                                      as order_creation_date
-         , to_char(so.create_time, 'HH24:MI:SS.MS')::varchar                                   as order_creation_time
-         , so.parent_client_order_id                                                           as parent_order_id
-         , so.client_order_id                                                                  as order_id
-         , so.ex_destination
-         , so.instrument_id
-         , so.instrument_type_id
-         , so.sub_strategy_id
-         , so.sub_strategy_desc
-         , so.strtg_decision_reason_code
-         , so.exchange_id
-         , so.side
-         , so.open_close
-         , so.order_qty
-         , so.price
-         , so.stop_price
-         , so.order_type_id
-         , so.exec_instruction
-         , so.multileg_reporting_type
-         , so.time_in_force_id
-         , so.account_id
-         , so.trading_firm_id
-         , ss.order_status
-         , to_char(ss.exec_time, 'DD/MM/YYYY')::varchar                                        as action_date
-         , to_char(ss.exec_time, 'HH24:MI:SS.MS')::varchar                                     as action_time
-         , ss.exch_exec_id                                                                     as action_id
-         --,  ss.exec_id  as  action_id
-         , ss.is_busted
-         , case when ss.order_status = '4' then so.order_qty - ss.cum_qty else ss.last_qty end as action_qty
-         , ss.last_px                                                                          as execution_price
-         , ss.mic_code                                                                         as mic_code
-         , (case
-                when em.exchange_to is not null --  use  mapping  if  it  exists
-                    then coalesce(de_em.mic_code, em.exchange_to)
-                when de.mic_code is not null --  use  mic_code  of  exchange  if  last_mkt  is  equal  to  exchange_id  or  exchange  mic_code
-                    then de.mic_code
-                when dlm.last_mkt is not null --  use  last_mkt  of  exchange  to  find  mic_code.  in  case  mic  code  is  empty  -  use  last_mkt
-                    then coalesce(de_dlm.mic_code, dlm.last_mkt)
-                when de_activ.mic_code is not null --  use  activ_exchange_code  of  exchange  for  last_mkt  value  to  find  mic_code
-                    then de_activ.mic_code
-                else ss.last_mkt
-        end)::varchar                                                                          as last_mkt_mic
-         , e.real_exchange_id
-         , ss.trade_liquidity_indicator
-         , so.client_id_text
-         , 'N'::varchar                                                                        as further_routable_flag
-         , 'N'::varchar                                                                        as ioi_flag
-         , (case
-                when ss.order_status = '5' then to_char(ss.exec_time, 'YYYY-MM-DD  HH24:MI:SS.MS')
-                else null end)::varchar                                                        as order_modified_ts
-         , ss.payment_for_order_flow_received::varchar
-         , ss.payment_for_profit_sharing_received::varchar
-         , ss.rebate_received_for_order_execution::varchar
-         , ss.fee_paid_for_order_execution::varchar
-         , ss.net_fee_rebate::varchar
-         , ss.net_amount_paid_received::varchar
-         , ss.net_rate_per_share::varchar --  just  to  export  3  months
-          , 'N'                                                                                 as is_parent
-         , so.cmta
-         , ss.ftr_cmta
-         , so.opt_exec_broker_id
-         , so.fx_ex_destination
-         , so.target_location_id
-    from tmp_606_jpm_str_ord so
-             left join tmp_606_jpm_str_status ss
-                       ON so.order_id = ss.order_id
-             left join dwh.d_exchange e
-                       ON so.exchange_id = e.exchange_id and e.is_active = true
-             left join staging.away_exchange_mapping em
-                       on ss.exchange_id = em.exchange_from and ss.last_mkt = em.exchange_code
-             left join lateral
-        (
-        select de.exchange_id, de.mic_code
-        from dwh.d_exchange de
-        where 1 = 1
-          and de.exchange_id = em.exchange_to
-          and de.mic_code is not null
-          and de.is_active
-        limit 1
-        ) de_em on true
-             left join dwh.d_last_market dlm
-                       on ss.last_mkt = dlm.last_mkt
-             left join lateral
-        (
-        select de.exchange_id, de.mic_code
-        from dwh.d_exchange de
-        where 1 = 1
-          and de.last_mkt = dlm.last_mkt
-          and de.mic_code is not null
-          and de.is_active
-        limit 1
-        ) de_dlm on true
-             left join lateral
-        (
-        select de.exchange_id, de.mic_code
-        from dwh.d_exchange de
-        where 1 = 1
-          and de.activ_exchange_code = ss.last_mkt
-          and de.mic_code is not null
-          and de.is_active
-        limit 1
-        ) de_activ on true
-             left join lateral
-        (
-        select de.exchange_id, de.mic_code
-        from dwh.d_exchange de
-        where 1 = 1
-          and (de.mic_code = ss.last_mkt or de.exchange_id = ss.last_mkt)
-          and de.mic_code is not null
-          and de.is_active
-        limit 1
-        ) de on true
-    where coalesce(ss.order_status, '-1') <> '8';
     GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
     raise NOTICE 'l_row_cnt  =  %  ', l_row_cnt;
 
@@ -748,13 +837,260 @@ select * from tmp_606_jpm_str_status
     select public.load_log(l_load_id, l_step_id, 'Inserted  into  tmp_606_jpm_src  ', l_row_cnt, 'I')
     into l_step_id;
 
-    --execute  'DROP  TABLE  IF  EXISTS  trash.sdn_tmp_606_jpm_src;';
-    --create  table  trash.sdn_tmp_606_jpm_src  as  select  *  from  tmp_606_jpm_src;
 
+    create temp table t_result as
+    select src.trade_date
+         , src.order_creation_date
+         , src.order_creation_time
+         , src.parent_order_id
+         , src.order_id
+         --,  coalesce(ed.real_exchange_id,  src.ex_destination)::varchar  as  directed_venue
+         , case
+               when src.fx_ex_destination = 'BRKPT'::varchar
+                   then src.target_location_id
+               else coalesce(ed.real_exchange_id, src.ex_destination)::varchar
+        end                                                                     as directed_venue
+         --,  ts.target_strategy_name  as  execution_strategy_name  ---  ???
+         , case
+               when src.fx_ex_destination = 'BRKPT'::varchar
+                   then null
+               else ts.target_strategy_name
+        end                                                                     as execution_strategy_name
+         , src.sub_strategy_desc
+         --,  src.sub_strategy_id,  src.strtg_decision_reason_code  ---  ???
+         --,  sdrc.strategy_user_data  ---  ???
+         , coalesce(e.real_exchange_id, src.exchange_id)                        as destination_id
+         , (case
+                when src.instrument_type_id = 'E'
+                    then
+                    case
+                        when src.side = '1' then 'B' --  B  =  Buy
+                        when src.side = '2' then 'S' --  S  =  Sell
+                        when src.side = '?' then 'Q' --  Q  =  Buy  cover
+                        when src.side = '5' then 'P' --  P  =  Sell  Short
+                        when src.side = '6' then 'E' --  E  =  Sell  Short  Exempt
+                        when src.side = '3' then 'M' --  M  =  Buy  minus
+                        when src.side = '4' then 'L' --  L  =  Sell  Plus
+                        end
+                else
+                    case
+                        when src.side = '1' and src.open_close = 'O' and oc.put_call = '1'
+                            then 'C' --  C  =  Buy  Call  Open
+                        when src.side = '1' and src.open_close = 'C' and oc.put_call = '1'
+                            then 'D' --  D  =  Buy  Call  Closed
+                        when src.side = '1' and src.open_close = 'O' and oc.put_call = '0'
+                            then 'F' --  F  =  Buy  Put  Open
+                        when src.side = '1' and src.open_close = 'C' and oc.put_call = '0'
+                            then 'G' --  G  =  Buy  Put  Closed
+                        when src.side = '2' and src.open_close = 'O' and oc.put_call = '1'
+                            then 'H' --  H  =  Sell  Call  Open
+                        when src.side = '2' and src.open_close = 'C' and oc.put_call = '1'
+                            then 'J' --  J  =  Sell  Call  Closed
+                        when src.side = '2' and src.open_close = 'O' and oc.put_call = '0'
+                            then 'I' --  I  =  Sell  Put  Open
+                        when src.side = '2' and src.open_close = 'C' and oc.put_call = '0'
+                            then 'K' --  K  =  Sell  Put  Closed
+                        end
+        end)::varchar                                                           as side
+         --  ,  src.side  as  src_side
+         --  ,  src.open_close
+         --  ,  oc.put_call
+         --  ,  i.display_instrument_id
+         --  ,  src.instrument_type_id
+         , src.order_qty                                                        as order_size
+         , src.stop_price                                                       as stop_price
+         , src.price                                                            as limit_price
+         , 'USD'::varchar                                                       as trading_currency --  hardcode
+         , (case
+                when ot.order_type_short_name = 'MKT' then 'MKT' --  MKT  =  Market  Order
+                when ot.order_type_short_name = 'MOC' then 'MOC' --  MOC  =  Market  on  Close
+                when ot.order_type_short_name = 'LMT' then 'LMT' --  LMT  =  Limit  Order
+                when ot.order_type_short_name = 'LOC' then 'LOC' --  LOC  =  Limit  on  Close
+                when ot.order_type_short_name in ('MOO', 'LOO')
+                    then 'OPG' --  OPG  =  Market/Limit  Opening  Order
+                when ot.order_type_short_name = 'STL' then 'SLM' --  SLM  =  Stop  Limit
+                when ot.order_type_short_name = '?' then 'SLQ' --  SLQ  =  Stop  Limit  Quote
+                when ot.order_type_short_name = '?' then 'SOQ' --  SOQ  =  Stop  On  Quote
+                when ot.order_type_short_name = 'STP' then 'STP' --  STP  =  Stop  Order
+                else ot.order_type_short_name
+        end)::varchar                                                           as order_type
+         --,  src.order_type_id
+         , (case --  tag  18?
+                when src.exec_instruction = 'f' then 'ISO' --  ISO  =  Intermarket  Sweep  Order
+                when src.exec_instruction = '?' then 'RSV' --  RSV  =  Reserve  Order
+                when src.exec_instruction = 'G' then 'AON' --  AON  =  All  or  None
+                when src.exec_instruction = 'E' then 'DNI' --  DNI  =  Do  not  increase
+                when src.exec_instruction = 'F' then 'DNR' --  DNR  =  Do  not  reduce
+                when src.exec_instruction = 'n' then 'DNR' --'NRO'  --  short?  "Non-routable  orders"
+                when src.exec_instruction = 'h'
+                    then 'DNR' --'HNS'  --  short?  "Hide  Not  Slide  eligible"
+                when src.exec_instruction = '?' then 'OB' --  OB    =  Or  Better
+                when src.exec_instruction like '1%' then 'NH' --  Not  Held
+                when src.exec_instruction like '5%' then 'H' --  Held
+                when src.exec_instruction = '6'
+                    then 'ALO' --  PNP  in  dict.  >>  confluence:  Order  parameters  supported  by  exchanges
+                when src.exec_instruction = 'P' then 'FP'
+                when src.exec_instruction = 'R' then 'FR'
+                when src.exec_instruction = 'M' then 'FM' -->>  from  reporting.getEhubOats
+                when src.exec_instruction = 'B' then 'FB'
+                when src.exec_instruction = 'N' then 'FN' --  "No  Peg"
+                when src.exec_instruction = 'i'
+                    then 'IEX' --  description  is  absent  -------confluence:  SOR  Equities  -  Street  Order  Parameters--------!!!
+                when src.multileg_reporting_type = '2'
+                    then 'OPT' --  OPT  =  Complex  Option  Order  --  ???
+                else coalesce(xi.exec_instruction_name, src.exec_instruction)
+        end)::varchar                                                           as special_handling_instructions
+         --,  src.exec_instruction
+         --,  xi.exec_instruction_name
+         , (case
+                when src.sub_strategy_desc = 'SYNTPEG' then 'Y'
+                when src.exec_instruction in ('P', 'R', 'L', 'M', 'I', 'r', 'K', 'k', 'd') then 'Y'
+                when src.order_type_id = 'P' then 'Y'
+                else 'N'
+        end)::varchar                                                           as pegged_status
+         --  OrdType(40)  =  'P'  (Peg)
+         --and  COALESCE(o.exec_instruction,  'N')  not  in  ('L',  'M',  'O',  'P',  'R')  --  3)  exclude  Pegged  orders  via  ExecInstructions.  Peggeds  are  related  to  peculiar  Exchanges
+         --  18='L'  (less  aggressive  than  midpoint  and  1  tick  inside  NBBO)
+         --  when  CL.SUB_STRATEGY  =  'SYNTPEG'  then  'PEG'
+         , (case
+                when tif.tif_id = '1' then 'GTC' --  GTC  =  Good  Till  Cancelled
+                when tif.tif_id = '6' then 'GTD' --  GTD  =  Good  Till  Date
+                when tif.tif_id = '?' then 'GTM' --  GTM  =  Good  Till  Month
+                when tif.tif_id = '?' then 'GTT' --  GTT  =  Good  Till  Time
+                when tif.tif_id = '?' then 'GTW' --  GTW  =  Good  Till  Week
+                when tif.tif_id = '5' then 'GTX' --  GTX  =  GTC  +  Extended  Crossing  session
+                when tif.tif_id = '4' then 'FOK' --  FOK  =  Fill  or  Kill
+                when tif.tif_id = '0' then 'DAY' --  DAY  =  Day  Order
+                when tif.tif_id = '3' then 'IOC' --  IOC  =  Immediate  or  Cancel
+                when tif.tif_id = '2' then 'OPG' --  At  open
+                when tif.tif_id = '7' then 'CLO' --  At  close
+                when tif.tif_id = 'z' then 'IOC' --  IOC  AON
+                else coalesce(tif.tif_short_name, src.time_in_force_id)
+        end)::varchar                                                           as time_in_force
+         --,  src.time_in_force_id
+         , (case
+                when cpt.order_capacity_id = 'A' then 'AG'
+                when cpt.order_capacity_id = 'R' then 'RP'
+                when cpt.order_capacity_id = 'P' then 'OP'
+                else ac.eq_order_capacity
+        end)::varchar                                                           as capacity
+         , 'WEB'::varchar                                                       as recv_method      ---  hardcode
+         , src.client_id_text                                                   as trader           --  109  tag(ClientID)
+         , null::varchar                                                        as reporting_entity --  leave  blank
+         , ac.account_name                                                      as client_account
+         , tf.trading_firm_name                                                 as client_name
+         , (case
+                when src.order_status = '1' then 'L'
+                when src.order_status = '2' then 'F'
+                when src.order_status = '4' then 'C'
+                when src.order_status = '8' then 'Rj'
+                when src.order_status = '5' then 'Rp'
+                when src.order_status is null then 'O' --  parent  order  status
+        end)::varchar                                                           as order_status
+         , src.action_date                                                      as action_date
+         , src.action_time                                                      as action_time
+         , src.action_id                                                        as action_id
+         , src.action_qty                                                       as action_size
+         , nullif(src.execution_price, 0.0)                                     as execution_price
+         , (case when src.is_busted = 'Y' then 'B' end)::varchar                as execution_status
+         --,  src.mic_code  as  last_market
+         , coalesce(src.last_mkt_mic, src.mic_code)                             as last_market
+         , li.liquidity_indicator_type_id::varchar                              as last_liquidity   --  added,  removed  liquidity,  ...
+         --,  src.exchange_id
+         --,  src.real_exchange_id
+         --,  src.trade_liquidity_indicator
+         , null::varchar                                                        as oms_provider     --  leave  blank
+         , null::varchar                                                        as isin             --  leave  blank
+         , null::varchar                                                        as cusip            --  leave  blank
+         , i.symbol                                                             as ticker_symbol
+         , oc.opra_symbol                                                       as options_symbol
+         , oc.strike_price                                                      as strike_price
+         --,  to_char(i.last_trade_date,  'YYYY-MM-DD')::varchar  as  expiration_date
+         , to_char(i.last_trade_date, 'DD/MM/YYYY')::varchar                    as expiration_date
+         , (case
+                when src.exec_instruction like '1%' then 'NH' --  Not  Held
+                when src.exec_instruction like '5%' then 'H' --  Held
+--                            else  'NH'
+        end)::varchar                                                           as held_status
+         , null::varchar                                                        as settlement_type  --  leave  blank
+         --  economics
+         , coalesce(src.payment_for_order_flow_received, '0.0000'::varchar)     as payment_for_order_flow_received
+         , coalesce(src.payment_for_profit_sharing_received, '0.0000'::varchar) as payment_for_profit_sharing_received
+         , coalesce(src.rebate_received_for_order_execution, '0.0000'::varchar) as rebate_received_for_order_execution
+         , coalesce(src.fee_paid_for_order_execution, '0.0000'::varchar)        as fee_paid_for_order_execution
+         , coalesce(src.net_fee_rebate, '0.0000'::varchar)                      as net_fee_rebate
+         , coalesce(src.net_amount_paid_received, '0.0000'::varchar)            as net_amount_paid_received
+         , coalesce(src.net_rate_per_share, '0.0000'::varchar)                  as net_rate_per_share
+         --
+         , src.further_routable_flag                                            as further_routable_flag
+         , src.ioi_flag                                                         as ioi_flag
+         , src.order_modified_ts                                                as order_modified_timestamp
+         , (case
+                when src.trading_firm_id in ('jpmjisu')
+                    then '' --coalesce(src.cmta,  src.ftr_cmta,  '352')
+                when src.trading_firm_id in ('jpmemm')
+                    then coalesce(src.cmta, src.ftr_cmta)
+                else coalesce(src.cmta, src.ftr_cmta)
+        end)                                                                    as cmta
+         --,  eb.opt_exec_broker  as  exec_broker
+         , (case
+                when src.trading_firm_id in ('jpmjisu')
+                    then '352' --'333'
+                when src.trading_firm_id in ('jpmemm')
+                    then '352'
+                when src.trading_firm_id in ('jpmgw01')
+                    then '352'
+                else eb.opt_exec_broker
+        end)                                                                    as exec_broker
+    from tmp_606_jpm_src src
+             left join
+         (select ed.ex_destination_code
+               , ed.instrument_type_id
+               , max(ex.real_exchange_id) as real_exchange_id
+          from dwh.d_ex_destination ed
+                   join dwh.d_exchange ex
+                        on ed.exchange_id = ex.exchange_id
+          where ed.is_active = true
+            and ex.is_active = true
+          group by ed.ex_destination_code
+                 , ed.instrument_type_id
+          order by 1, 2) ed
+         ON src.ex_destination = ed.ex_destination_code
+             and src.instrument_type_id = ed.instrument_type_id
+             left join dwh.d_exchange e
+                       ON src.exchange_id = e.exchange_id and e.is_active = true
+             left join dwh.d_target_strategy ts
+                       ON src.sub_strategy_id = ts.target_strategy_id
+             left join dwh.d_strategy_decision_reason_code sdrc
+                       ON src.strtg_decision_reason_code = sdrc.strategy_decision_reason_code
+             left join dwh.d_instrument i
+                       ON src.instrument_id = i.instrument_id
+             left join dwh.d_option_contract oc
+                       ON i.instrument_id = oc.instrument_id
+             left join dwh.d_order_type ot
+                       ON src.order_type_id = ot.order_type_id
+             left join staging.exec_instruction xi
+                       ON src.exec_instruction = xi.exec_instruction_id
+             left join dwh.d_time_in_force tif
+                       ON src.time_in_force_id = tif.tif_id
+             left join dwh.d_account ac
+                       ON src.account_id = ac.account_id
+             left join dwh.d_order_capacity cpt
+                       ON ac.eq_order_capacity = cpt.order_capacity_id
+             left join dwh.d_trading_firm tf
+                       ON ac.trading_firm_unq_id = tf.trading_firm_unq_id
+             left join dwh.d_liquidity_indicator li
+                       ON src.real_exchange_id = li.exchange_id and
+                          src.trade_liquidity_indicator = li.trade_liquidity_indicator and
+                          li.is_active = true
+             left join dwh.d_opt_exec_broker eb
+                       on src.opt_exec_broker_id = eb.opt_exec_broker_id;
+
+    create index on t_result (trade_date, order_creation_date, parent_order_id, order_creation_time, order_id, action_time, action_id);
 
     RETURN QUERY
-        select 'Trade  Date,Order  Creation  Date,Order  Creation  Time,Parent  Order_ID,Order  ID,Directed  Venue,Execution  Strategy  Name,Destination  ID,Side,Order  Size,Stop  Price,Limit  Price,Trading  Currency,Order  Type,Special  Handling  Instructions,Pegged  Status,Time  in  Force,Capacity,Recv_Method,Trader,Reporting  Entity,Client  Account,Client  Name,Order  Status,Action  Date,Action  Time,Action  ID,Action  Size,Execution  Price,Execution  Status,Last  Market,Last  Liquidity,OMS  provider,ISIN,Cusip,Ticker  Symbol,Options  Symbol,Strike  Price(Options),Expiration  Date(Options),Held  Status,Settlement  Type,Payment  for  Order  Flow  Received,Payment  for  Profit  Sharing  Received,Rebate  received  for  Order  execution,Fee  paid  for  Order  execution,Net  Fee/Rebate,Net  Amount  Paid/Received,Net  Rate(Per  Share),Further  Routable  Flag,IOI  Flag,Order  Modified  Timestamp,CMTA,Exec  Broker'::text as row_header
-        union all
+        select 'Trade  Date,Order  Creation  Date,Order  Creation  Time,Parent  Order_ID,Order  ID,Directed  Venue,Execution  Strategy  Name,Destination  ID,Side,Order  Size,Stop  Price,Limit  Price,Trading  Currency,Order  Type,Special  Handling  Instructions,Pegged  Status,Time  in  Force,Capacity,Recv_Method,Trader,Reporting  Entity,Client  Account,Client  Name,Order  Status,Action  Date,Action  Time,Action  ID,Action  Size,Execution  Price,Execution  Status,Last  Market,Last  Liquidity,OMS  provider,ISIN,Cusip,Ticker  Symbol,Options  Symbol,Strike  Price(Options),Expiration  Date(Options),Held  Status,Settlement  Type,Payment  for  Order  Flow  Received,Payment  for  Profit  Sharing  Received,Rebate  received  for  Order  execution,Fee  paid  for  Order  execution,Net  Fee/Rebate,Net  Amount  Paid/Received,Net  Rate(Per  Share),Further  Routable  Flag,IOI  Flag,Order  Modified  Timestamp,CMTA,Exec  Broker'::text;
+return query
         select coalesce(s.trade_date::varchar, '') || ',' || --  as  "Trade  Date"
                coalesce(s.order_creation_date::varchar, '') || ',' || --  as  "Order  Creation  Date"
                coalesce(s.order_creation_time::varchar, '') || ',' || --  as  "Order  Creation  Time"
@@ -815,258 +1151,10 @@ select * from tmp_606_jpm_str_status
                coalesce(s.exec_broker::varchar, '') --  as  "Exec  Broker"
 
                    as roe
-        from (
-                 --  will  be  CSV  format,  so  all  fialds  are  of  text  datatype
-                 select src.trade_date
-                      , src.order_creation_date
-                      , src.order_creation_time
-                      , src.parent_order_id
-                      , src.order_id
-                      --,  coalesce(ed.real_exchange_id,  src.ex_destination)::varchar  as  directed_venue
-                      , case
-                            when src.fx_ex_destination = 'BRKPT'::varchar
-                                then src.target_location_id
-                            else coalesce(ed.real_exchange_id, src.ex_destination)::varchar
-                     end                                                                     as directed_venue
-                      --,  ts.target_strategy_name  as  execution_strategy_name  ---  ???
-                      , case
-                            when src.fx_ex_destination = 'BRKPT'::varchar
-                                then null
-                            else ts.target_strategy_name
-                     end                                                                     as execution_strategy_name
-                      , src.sub_strategy_desc
-                      --,  src.sub_strategy_id,  src.strtg_decision_reason_code  ---  ???
-                      --,  sdrc.strategy_user_data  ---  ???
-                      , coalesce(e.real_exchange_id, src.exchange_id)                        as destination_id
-                      , (case
-                             when src.instrument_type_id = 'E'
-                                 then
-                                 case
-                                     when src.side = '1' then 'B' --  B  =  Buy
-                                     when src.side = '2' then 'S' --  S  =  Sell
-                                     when src.side = '?' then 'Q' --  Q  =  Buy  cover
-                                     when src.side = '5' then 'P' --  P  =  Sell  Short
-                                     when src.side = '6' then 'E' --  E  =  Sell  Short  Exempt
-                                     when src.side = '3' then 'M' --  M  =  Buy  minus
-                                     when src.side = '4' then 'L' --  L  =  Sell  Plus
-                                     end
-                             else
-                                 case
-                                     when src.side = '1' and src.open_close = 'O' and oc.put_call = '1'
-                                         then 'C' --  C  =  Buy  Call  Open
-                                     when src.side = '1' and src.open_close = 'C' and oc.put_call = '1'
-                                         then 'D' --  D  =  Buy  Call  Closed
-                                     when src.side = '1' and src.open_close = 'O' and oc.put_call = '0'
-                                         then 'F' --  F  =  Buy  Put  Open
-                                     when src.side = '1' and src.open_close = 'C' and oc.put_call = '0'
-                                         then 'G' --  G  =  Buy  Put  Closed
-                                     when src.side = '2' and src.open_close = 'O' and oc.put_call = '1'
-                                         then 'H' --  H  =  Sell  Call  Open
-                                     when src.side = '2' and src.open_close = 'C' and oc.put_call = '1'
-                                         then 'J' --  J  =  Sell  Call  Closed
-                                     when src.side = '2' and src.open_close = 'O' and oc.put_call = '0'
-                                         then 'I' --  I  =  Sell  Put  Open
-                                     when src.side = '2' and src.open_close = 'C' and oc.put_call = '0'
-                                         then 'K' --  K  =  Sell  Put  Closed
-                                     end
-                     end)::varchar                                                           as side
-                      --  ,  src.side  as  src_side
-                      --  ,  src.open_close
-                      --  ,  oc.put_call
-                      --  ,  i.display_instrument_id
-                      --  ,  src.instrument_type_id
-                      , src.order_qty                                                        as order_size
-                      , src.stop_price                                                       as stop_price
-                      , src.price                                                            as limit_price
-                      , 'USD'::varchar                                                       as trading_currency --  hardcode
-                      , (case
-                             when ot.order_type_short_name = 'MKT' then 'MKT' --  MKT  =  Market  Order
-                             when ot.order_type_short_name = 'MOC' then 'MOC' --  MOC  =  Market  on  Close
-                             when ot.order_type_short_name = 'LMT' then 'LMT' --  LMT  =  Limit  Order
-                             when ot.order_type_short_name = 'LOC' then 'LOC' --  LOC  =  Limit  on  Close
-                             when ot.order_type_short_name in ('MOO', 'LOO')
-                                 then 'OPG' --  OPG  =  Market/Limit  Opening  Order
-                             when ot.order_type_short_name = 'STL' then 'SLM' --  SLM  =  Stop  Limit
-                             when ot.order_type_short_name = '?' then 'SLQ' --  SLQ  =  Stop  Limit  Quote
-                             when ot.order_type_short_name = '?' then 'SOQ' --  SOQ  =  Stop  On  Quote
-                             when ot.order_type_short_name = 'STP' then 'STP' --  STP  =  Stop  Order
-                             else ot.order_type_short_name
-                     end)::varchar                                                           as order_type
-                      --,  src.order_type_id
-                      , (case --  tag  18?
-                             when src.exec_instruction = 'f' then 'ISO' --  ISO  =  Intermarket  Sweep  Order
-                             when src.exec_instruction = '?' then 'RSV' --  RSV  =  Reserve  Order
-                             when src.exec_instruction = 'G' then 'AON' --  AON  =  All  or  None
-                             when src.exec_instruction = 'E' then 'DNI' --  DNI  =  Do  not  increase
-                             when src.exec_instruction = 'F' then 'DNR' --  DNR  =  Do  not  reduce
-                             when src.exec_instruction = 'n' then 'DNR' --'NRO'  --  short?  "Non-routable  orders"
-                             when src.exec_instruction = 'h'
-                                 then 'DNR' --'HNS'  --  short?  "Hide  Not  Slide  eligible"
-                             when src.exec_instruction = '?' then 'OB' --  OB    =  Or  Better
-                             when src.exec_instruction like '1%' then 'NH' --  Not  Held
-                             when src.exec_instruction like '5%' then 'H' --  Held
-                             when src.exec_instruction = '6'
-                                 then 'ALO' --  PNP  in  dict.  >>  confluence:  Order  parameters  supported  by  exchanges
-                             when src.exec_instruction = 'P' then 'FP'
-                             when src.exec_instruction = 'R' then 'FR'
-                             when src.exec_instruction = 'M' then 'FM' -->>  from  reporting.getEhubOats
-                             when src.exec_instruction = 'B' then 'FB'
-                             when src.exec_instruction = 'N' then 'FN' --  "No  Peg"
-                             when src.exec_instruction = 'i'
-                                 then 'IEX' --  description  is  absent  -------confluence:  SOR  Equities  -  Street  Order  Parameters--------!!!
-                             when src.multileg_reporting_type = '2'
-                                 then 'OPT' --  OPT  =  Complex  Option  Order  --  ???
-                             else coalesce(xi.exec_instruction_name, src.exec_instruction)
-                     end)::varchar                                                           as special_handling_instructions
-                      --,  src.exec_instruction
-                      --,  xi.exec_instruction_name
-                      , (case
-                             when src.sub_strategy_desc = 'SYNTPEG' then 'Y'
-                             when src.exec_instruction in ('P', 'R', 'L', 'M', 'I', 'r', 'K', 'k', 'd') then 'Y'
-                             when src.order_type_id = 'P' then 'Y'
-                             else 'N'
-                     end)::varchar                                                           as pegged_status
-                      --  OrdType(40)  =  'P'  (Peg)
-                      --and  COALESCE(o.exec_instruction,  'N')  not  in  ('L',  'M',  'O',  'P',  'R')  --  3)  exclude  Pegged  orders  via  ExecInstructions.  Peggeds  are  related  to  peculiar  Exchanges
-                      --  18='L'  (less  aggressive  than  midpoint  and  1  tick  inside  NBBO)
-                      --  when  CL.SUB_STRATEGY  =  'SYNTPEG'  then  'PEG'
-                      , (case
-                             when tif.tif_id = '1' then 'GTC' --  GTC  =  Good  Till  Cancelled
-                             when tif.tif_id = '6' then 'GTD' --  GTD  =  Good  Till  Date
-                             when tif.tif_id = '?' then 'GTM' --  GTM  =  Good  Till  Month
-                             when tif.tif_id = '?' then 'GTT' --  GTT  =  Good  Till  Time
-                             when tif.tif_id = '?' then 'GTW' --  GTW  =  Good  Till  Week
-                             when tif.tif_id = '5' then 'GTX' --  GTX  =  GTC  +  Extended  Crossing  session
-                             when tif.tif_id = '4' then 'FOK' --  FOK  =  Fill  or  Kill
-                             when tif.tif_id = '0' then 'DAY' --  DAY  =  Day  Order
-                             when tif.tif_id = '3' then 'IOC' --  IOC  =  Immediate  or  Cancel
-                             when tif.tif_id = '2' then 'OPG' --  At  open
-                             when tif.tif_id = '7' then 'CLO' --  At  close
-                             when tif.tif_id = 'z' then 'IOC' --  IOC  AON
-                             else coalesce(tif.tif_short_name, src.time_in_force_id)
-                     end)::varchar                                                           as time_in_force
-                      --,  src.time_in_force_id
-                      , (case
-                             when cpt.order_capacity_id = 'A' then 'AG'
-                             when cpt.order_capacity_id = 'R' then 'RP'
-                             when cpt.order_capacity_id = 'P' then 'OP'
-                             else ac.eq_order_capacity
-                     end)::varchar                                                           as capacity
-                      , 'WEB'::varchar                                                       as recv_method      ---  hardcode
-                      , src.client_id_text                                                   as trader           --  109  tag(ClientID)
-                      , null::varchar                                                        as reporting_entity --  leave  blank
-                      , ac.account_name                                                      as client_account
-                      , tf.trading_firm_name                                                 as client_name
-                      , (case
-                             when src.order_status = '1' then 'L'
-                             when src.order_status = '2' then 'F'
-                             when src.order_status = '4' then 'C'
-                             when src.order_status = '8' then 'Rj'
-                             when src.order_status = '5' then 'Rp'
-                             when src.order_status is null then 'O' --  parent  order  status
-                     end)::varchar                                                           as order_status
-                      , src.action_date                                                      as action_date
-                      , src.action_time                                                      as action_time
-                      , src.action_id                                                        as action_id
-                      , src.action_qty                                                       as action_size
-                      , nullif(src.execution_price, 0.0)                                     as execution_price
-                      , (case when src.is_busted = 'Y' then 'B' end)::varchar                as execution_status
-                      --,  src.mic_code  as  last_market
-                      , coalesce(src.last_mkt_mic, src.mic_code)                             as last_market
-                      , li.liquidity_indicator_type_id::varchar                              as last_liquidity   --  added,  removed  liquidity,  ...
-                      --,  src.exchange_id
-                      --,  src.real_exchange_id
-                      --,  src.trade_liquidity_indicator
-                      , null::varchar                                                        as oms_provider     --  leave  blank
-                      , null::varchar                                                        as isin             --  leave  blank
-                      , null::varchar                                                        as cusip            --  leave  blank
-                      , i.symbol                                                             as ticker_symbol
-                      , oc.opra_symbol                                                       as options_symbol
-                      , oc.strike_price                                                      as strike_price
-                      --,  to_char(i.last_trade_date,  'YYYY-MM-DD')::varchar  as  expiration_date
-                      , to_char(i.last_trade_date, 'DD/MM/YYYY')::varchar                    as expiration_date
-                      , (case
-                             when src.exec_instruction like '1%' then 'NH' --  Not  Held
-                             when src.exec_instruction like '5%' then 'H' --  Held
---                            else  'NH'
-                     end)::varchar                                                           as held_status
-                      , null::varchar                                                        as settlement_type  --  leave  blank
-                      --  economics
-                      , coalesce(src.payment_for_order_flow_received, '0.0000'::varchar)     as payment_for_order_flow_received
-                      , coalesce(src.payment_for_profit_sharing_received, '0.0000'::varchar) as payment_for_profit_sharing_received
-                      , coalesce(src.rebate_received_for_order_execution, '0.0000'::varchar) as rebate_received_for_order_execution
-                      , coalesce(src.fee_paid_for_order_execution, '0.0000'::varchar)        as fee_paid_for_order_execution
-                      , coalesce(src.net_fee_rebate, '0.0000'::varchar)                      as net_fee_rebate
-                      , coalesce(src.net_amount_paid_received, '0.0000'::varchar)            as net_amount_paid_received
-                      , coalesce(src.net_rate_per_share, '0.0000'::varchar)                  as net_rate_per_share
-                      --
-                      , src.further_routable_flag                                            as further_routable_flag
-                      , src.ioi_flag                                                         as ioi_flag
-                      , src.order_modified_ts                                                as order_modified_timestamp
-                      , (case
-                             when src.trading_firm_id in ('jpmjisu')
-                                 then '' --coalesce(src.cmta,  src.ftr_cmta,  '352')
-                             when src.trading_firm_id in ('jpmemm')
-                                 then coalesce(src.cmta, src.ftr_cmta)
-                             else coalesce(src.cmta, src.ftr_cmta)
-                     end)                                                                    as cmta
-                      --,  eb.opt_exec_broker  as  exec_broker
-                      , (case
-                             when src.trading_firm_id in ('jpmjisu')
-                                 then '352' --'333'
-                             when src.trading_firm_id in ('jpmemm')
-                                 then '352'
-                             when src.trading_firm_id in ('jpmgw01')
-                                 then '352'
-                             else eb.opt_exec_broker
-                     end)                                                                    as exec_broker
-                 from (select *
-                       from tmp_606_jpm_src) src ---  !!!
-                 --  lookups  !!!
-                          left join
-                      (select ed.ex_destination_code
-                            , ed.instrument_type_id
-                            , max(ex.real_exchange_id) as real_exchange_id
-                       from dwh.d_ex_destination ed
-                                join dwh.d_exchange ex
-                                     on ed.exchange_id = ex.exchange_id
-                       where ed.is_active = true
-                         and ex.is_active = true
-                       group by ed.ex_destination_code
-                              , ed.instrument_type_id
-                       order by 1, 2) ed
-                      ON src.ex_destination = ed.ex_destination_code
-                          and src.instrument_type_id = ed.instrument_type_id
-                          left join dwh.d_exchange e
-                                    ON src.exchange_id = e.exchange_id and e.is_active = true
-                          left join dwh.d_target_strategy ts
-                                    ON src.sub_strategy_id = ts.target_strategy_id
-                          left join dwh.d_strategy_decision_reason_code sdrc
-                                    ON src.strtg_decision_reason_code = sdrc.strategy_decision_reason_code
-                          left join dwh.d_instrument i
-                                    ON src.instrument_id = i.instrument_id
-                          left join dwh.d_option_contract oc
-                                    ON i.instrument_id = oc.instrument_id
-                          left join dwh.d_order_type ot
-                                    ON src.order_type_id = ot.order_type_id
-                          left join staging.exec_instruction xi
-                                    ON src.exec_instruction = xi.exec_instruction_id
-                          left join dwh.d_time_in_force tif
-                                    ON src.time_in_force_id = tif.tif_id
-                          left join dwh.d_account ac
-                                    ON src.account_id = ac.account_id
-                          left join dwh.d_order_capacity cpt
-                                    ON ac.eq_order_capacity = cpt.order_capacity_id
-                          left join dwh.d_trading_firm tf
-                                    ON ac.trading_firm_unq_id = tf.trading_firm_unq_id
-                          left join dwh.d_liquidity_indicator li
-                                    ON src.real_exchange_id = li.exchange_id and
-                                       src.trade_liquidity_indicator = li.trade_liquidity_indicator and
-                                       li.is_active = true
-                          left join dwh.d_opt_exec_broker eb
-                                    on src.opt_exec_broker_id = eb.opt_exec_broker_id
-                 order by src.trade_date, src.order_creation_date, src.parent_order_id, src.order_creation_time,
-                          src.order_id, src.action_time, src.action_id) s;
+        from t_result s
+
+                 order by s.trade_date, s.order_creation_date, s.parent_order_id, s.order_creation_time,
+                          s.order_id, s.action_time, s.action_id;
 
     select public.load_log(l_load_id, l_step_id, 'dash360.report_ihs_markit_606a_jpm_execution_report  FINISHED===',
                            coalesce(l_row_cnt, 0), 'O')
@@ -2341,253 +2429,338 @@ JOIN LATERAL (
 ) ex ON TRUE;
 
 
-select src.trade_date
-                      , src.order_creation_date
-                      , src.order_creation_time
-                      , src.parent_order_id
-                      , src.order_id
-                      --,  coalesce(ed.real_exchange_id,  src.ex_destination)::varchar  as  directed_venue
-                      , case
-                            when src.fx_ex_destination = 'BRKPT'::varchar
-                                then src.target_location_id
-                            else coalesce(ed.real_exchange_id, src.ex_destination)::varchar
-                     end                                                                     as directed_venue
-                      --,  ts.target_strategy_name  as  execution_strategy_name  ---  ???
-                      , case
-                            when src.fx_ex_destination = 'BRKPT'::varchar
-                                then null
-                            else ts.target_strategy_name
-                     end                                                                     as execution_strategy_name
-                      , src.sub_strategy_desc
-                      --,  src.sub_strategy_id,  src.strtg_decision_reason_code  ---  ???
-                      --,  sdrc.strategy_user_data  ---  ???
-                      , coalesce(e.real_exchange_id, src.exchange_id)                        as destination_id
-                      , (case
-                             when src.instrument_type_id = 'E'
-                                 then
-                                 case
-                                     when src.side = '1' then 'B' --  B  =  Buy
-                                     when src.side = '2' then 'S' --  S  =  Sell
-                                     when src.side = '?' then 'Q' --  Q  =  Buy  cover
-                                     when src.side = '5' then 'P' --  P  =  Sell  Short
-                                     when src.side = '6' then 'E' --  E  =  Sell  Short  Exempt
-                                     when src.side = '3' then 'M' --  M  =  Buy  minus
-                                     when src.side = '4' then 'L' --  L  =  Sell  Plus
-                                     end
-                             else
-                                 case
-                                     when src.side = '1' and src.open_close = 'O' and oc.put_call = '1'
-                                         then 'C' --  C  =  Buy  Call  Open
-                                     when src.side = '1' and src.open_close = 'C' and oc.put_call = '1'
-                                         then 'D' --  D  =  Buy  Call  Closed
-                                     when src.side = '1' and src.open_close = 'O' and oc.put_call = '0'
-                                         then 'F' --  F  =  Buy  Put  Open
-                                     when src.side = '1' and src.open_close = 'C' and oc.put_call = '0'
-                                         then 'G' --  G  =  Buy  Put  Closed
-                                     when src.side = '2' and src.open_close = 'O' and oc.put_call = '1'
-                                         then 'H' --  H  =  Sell  Call  Open
-                                     when src.side = '2' and src.open_close = 'C' and oc.put_call = '1'
-                                         then 'J' --  J  =  Sell  Call  Closed
-                                     when src.side = '2' and src.open_close = 'O' and oc.put_call = '0'
-                                         then 'I' --  I  =  Sell  Put  Open
-                                     when src.side = '2' and src.open_close = 'C' and oc.put_call = '0'
-                                         then 'K' --  K  =  Sell  Put  Closed
-                                     end
-                     end)::varchar                                                           as side
-                      --  ,  src.side  as  src_side
-                      --  ,  src.open_close
-                      --  ,  oc.put_call
-                      --  ,  i.display_instrument_id
-                      --  ,  src.instrument_type_id
-                      , src.order_qty                                                        as order_size
-                      , src.stop_price                                                       as stop_price
-                      , src.price                                                            as limit_price
-                      , 'USD'::varchar                                                       as trading_currency --  hardcode
-                      , (case
-                             when ot.order_type_short_name = 'MKT' then 'MKT' --  MKT  =  Market  Order
-                             when ot.order_type_short_name = 'MOC' then 'MOC' --  MOC  =  Market  on  Close
-                             when ot.order_type_short_name = 'LMT' then 'LMT' --  LMT  =  Limit  Order
-                             when ot.order_type_short_name = 'LOC' then 'LOC' --  LOC  =  Limit  on  Close
-                             when ot.order_type_short_name in ('MOO', 'LOO')
-                                 then 'OPG' --  OPG  =  Market/Limit  Opening  Order
-                             when ot.order_type_short_name = 'STL' then 'SLM' --  SLM  =  Stop  Limit
-                             when ot.order_type_short_name = '?' then 'SLQ' --  SLQ  =  Stop  Limit  Quote
-                             when ot.order_type_short_name = '?' then 'SOQ' --  SOQ  =  Stop  On  Quote
-                             when ot.order_type_short_name = 'STP' then 'STP' --  STP  =  Stop  Order
-                             else ot.order_type_short_name
-                     end)::varchar                                                           as order_type
-                      --,  src.order_type_id
-                      , (case --  tag  18?
-                             when src.exec_instruction = 'f' then 'ISO' --  ISO  =  Intermarket  Sweep  Order
-                             when src.exec_instruction = '?' then 'RSV' --  RSV  =  Reserve  Order
-                             when src.exec_instruction = 'G' then 'AON' --  AON  =  All  or  None
-                             when src.exec_instruction = 'E' then 'DNI' --  DNI  =  Do  not  increase
-                             when src.exec_instruction = 'F' then 'DNR' --  DNR  =  Do  not  reduce
-                             when src.exec_instruction = 'n' then 'DNR' --'NRO'  --  short?  "Non-routable  orders"
-                             when src.exec_instruction = 'h'
-                                 then 'DNR' --'HNS'  --  short?  "Hide  Not  Slide  eligible"
-                             when src.exec_instruction = '?' then 'OB' --  OB    =  Or  Better
-                             when src.exec_instruction like '1%' then 'NH' --  Not  Held
-                             when src.exec_instruction like '5%' then 'H' --  Held
-                             when src.exec_instruction = '6'
-                                 then 'ALO' --  PNP  in  dict.  >>  confluence:  Order  parameters  supported  by  exchanges
-                             when src.exec_instruction = 'P' then 'FP'
-                             when src.exec_instruction = 'R' then 'FR'
-                             when src.exec_instruction = 'M' then 'FM' -->>  from  reporting.getEhubOats
-                             when src.exec_instruction = 'B' then 'FB'
-                             when src.exec_instruction = 'N' then 'FN' --  "No  Peg"
-                             when src.exec_instruction = 'i'
-                                 then 'IEX' --  description  is  absent  -------confluence:  SOR  Equities  -  Street  Order  Parameters--------!!!
-                             when src.multileg_reporting_type = '2'
-                                 then 'OPT' --  OPT  =  Complex  Option  Order  --  ???
-                             else coalesce(xi.exec_instruction_name, src.exec_instruction)
-                     end)::varchar                                                           as special_handling_instructions
-                      --,  src.exec_instruction
-                      --,  xi.exec_instruction_name
-                      , (case
-                             when src.sub_strategy_desc = 'SYNTPEG' then 'Y'
-                             when src.exec_instruction in ('P', 'R', 'L', 'M', 'I', 'r', 'K', 'k', 'd') then 'Y'
-                             when src.order_type_id = 'P' then 'Y'
-                             else 'N'
-                     end)::varchar                                                           as pegged_status
-                      --  OrdType(40)  =  'P'  (Peg)
-                      --and  COALESCE(o.exec_instruction,  'N')  not  in  ('L',  'M',  'O',  'P',  'R')  --  3)  exclude  Pegged  orders  via  ExecInstructions.  Peggeds  are  related  to  peculiar  Exchanges
-                      --  18='L'  (less  aggressive  than  midpoint  and  1  tick  inside  NBBO)
-                      --  when  CL.SUB_STRATEGY  =  'SYNTPEG'  then  'PEG'
-                      , (case
-                             when tif.tif_id = '1' then 'GTC' --  GTC  =  Good  Till  Cancelled
-                             when tif.tif_id = '6' then 'GTD' --  GTD  =  Good  Till  Date
-                             when tif.tif_id = '?' then 'GTM' --  GTM  =  Good  Till  Month
-                             when tif.tif_id = '?' then 'GTT' --  GTT  =  Good  Till  Time
-                             when tif.tif_id = '?' then 'GTW' --  GTW  =  Good  Till  Week
-                             when tif.tif_id = '5' then 'GTX' --  GTX  =  GTC  +  Extended  Crossing  session
-                             when tif.tif_id = '4' then 'FOK' --  FOK  =  Fill  or  Kill
-                             when tif.tif_id = '0' then 'DAY' --  DAY  =  Day  Order
-                             when tif.tif_id = '3' then 'IOC' --  IOC  =  Immediate  or  Cancel
-                             when tif.tif_id = '2' then 'OPG' --  At  open
-                             when tif.tif_id = '7' then 'CLO' --  At  close
-                             when tif.tif_id = 'z' then 'IOC' --  IOC  AON
-                             else coalesce(tif.tif_short_name, src.time_in_force_id)
-                     end)::varchar                                                           as time_in_force
-                      --,  src.time_in_force_id
-                      , (case
-                             when cpt.order_capacity_id = 'A' then 'AG'
-                             when cpt.order_capacity_id = 'R' then 'RP'
-                             when cpt.order_capacity_id = 'P' then 'OP'
-                             else ac.eq_order_capacity
-                     end)::varchar                                                           as capacity
-                      , 'WEB'::varchar                                                       as recv_method      ---  hardcode
-                      , src.client_id_text                                                   as trader           --  109  tag(ClientID)
-                      , null::varchar                                                        as reporting_entity --  leave  blank
-                      , ac.account_name                                                      as client_account
-                      , tf.trading_firm_name                                                 as client_name
-                      , (case
-                             when src.order_status = '1' then 'L'
-                             when src.order_status = '2' then 'F'
-                             when src.order_status = '4' then 'C'
-                             when src.order_status = '8' then 'Rj'
-                             when src.order_status = '5' then 'Rp'
-                             when src.order_status is null then 'O' --  parent  order  status
-                     end)::varchar                                                           as order_status
-                      , src.action_date                                                      as action_date
-                      , src.action_time                                                      as action_time
-                      , src.action_id                                                        as action_id
-                      , src.action_qty                                                       as action_size
-                      , nullif(src.execution_price, 0.0)                                     as execution_price
-                      , (case when src.is_busted = 'Y' then 'B' end)::varchar                as execution_status
-                      --,  src.mic_code  as  last_market
-                      , coalesce(src.last_mkt_mic, src.mic_code)                             as last_market
-                      , li.liquidity_indicator_type_id::varchar                              as last_liquidity   --  added,  removed  liquidity,  ...
-                      --,  src.exchange_id
-                      --,  src.real_exchange_id
-                      --,  src.trade_liquidity_indicator
-                      , null::varchar                                                        as oms_provider     --  leave  blank
-                      , null::varchar                                                        as isin             --  leave  blank
-                      , null::varchar                                                        as cusip            --  leave  blank
-                      , i.symbol                                                             as ticker_symbol
-                      , oc.opra_symbol                                                       as options_symbol
-                      , oc.strike_price                                                      as strike_price
-                      --,  to_char(i.last_trade_date,  'YYYY-MM-DD')::varchar  as  expiration_date
-                      , to_char(i.last_trade_date, 'DD/MM/YYYY')::varchar                    as expiration_date
-                      , (case
-                             when src.exec_instruction like '1%' then 'NH' --  Not  Held
-                             when src.exec_instruction like '5%' then 'H' --  Held
---                            else  'NH'
-                     end)::varchar                                                           as held_status
-                      , null::varchar                                                        as settlement_type  --  leave  blank
-                      --  economics
-                      , coalesce(src.payment_for_order_flow_received, '0.0000'::varchar)     as payment_for_order_flow_received
-                      , coalesce(src.payment_for_profit_sharing_received, '0.0000'::varchar) as payment_for_profit_sharing_received
-                      , coalesce(src.rebate_received_for_order_execution, '0.0000'::varchar) as rebate_received_for_order_execution
-                      , coalesce(src.fee_paid_for_order_execution, '0.0000'::varchar)        as fee_paid_for_order_execution
-                      , coalesce(src.net_fee_rebate, '0.0000'::varchar)                      as net_fee_rebate
-                      , coalesce(src.net_amount_paid_received, '0.0000'::varchar)            as net_amount_paid_received
-                      , coalesce(src.net_rate_per_share, '0.0000'::varchar)                  as net_rate_per_share
-                      --
-                      , src.further_routable_flag                                            as further_routable_flag
-                      , src.ioi_flag                                                         as ioi_flag
-                      , src.order_modified_ts                                                as order_modified_timestamp
-                      , (case
-                             when src.trading_firm_id in ('jpmjisu')
-                                 then '' --coalesce(src.cmta,  src.ftr_cmta,  '352')
-                             when src.trading_firm_id in ('jpmemm')
-                                 then coalesce(src.cmta, src.ftr_cmta)
-                             else coalesce(src.cmta, src.ftr_cmta)
-                     end)                                                                    as cmta
-                      --,  eb.opt_exec_broker  as  exec_broker
-                      , (case
-                             when src.trading_firm_id in ('jpmjisu')
-                                 then '352' --'333'
-                             when src.trading_firm_id in ('jpmemm')
-                                 then '352'
-                             when src.trading_firm_id in ('jpmgw01')
-                                 then '352'
-                             else eb.opt_exec_broker
-                     end)                                                                    as exec_broker
-                 from (select *
-                       from tmp_606_jpm_src) src ---  !!!
-                 --  lookups  !!!
-                          left join
-                      (select ed.ex_destination_code
-                            , ed.instrument_type_id
-                            , max(ex.real_exchange_id) as real_exchange_id
-                       from dwh.d_ex_destination ed
-                                join dwh.d_exchange ex
-                                     on ed.exchange_id = ex.exchange_id
-                       where ed.is_active = true
-                         and ex.is_active = true
-                       group by ed.ex_destination_code
-                              , ed.instrument_type_id
-                       order by 1, 2) ed
-                      ON src.ex_destination = ed.ex_destination_code
-                          and src.instrument_type_id = ed.instrument_type_id
-                          left join dwh.d_exchange e
-                                    ON src.exchange_id = e.exchange_id and e.is_active = true
-                          left join dwh.d_target_strategy ts
-                                    ON src.sub_strategy_id = ts.target_strategy_id
-                          left join dwh.d_strategy_decision_reason_code sdrc
-                                    ON src.strtg_decision_reason_code = sdrc.strategy_decision_reason_code
-                          left join dwh.d_instrument i
-                                    ON src.instrument_id = i.instrument_id
-                          left join dwh.d_option_contract oc
-                                    ON i.instrument_id = oc.instrument_id
-                          left join dwh.d_order_type ot
-                                    ON src.order_type_id = ot.order_type_id
-                          left join staging.exec_instruction xi
-                                    ON src.exec_instruction = xi.exec_instruction_id
-                          left join dwh.d_time_in_force tif
-                                    ON src.time_in_force_id = tif.tif_id
-                          left join dwh.d_account ac
-                                    ON src.account_id = ac.account_id
-                          left join dwh.d_order_capacity cpt
-                                    ON ac.eq_order_capacity = cpt.order_capacity_id
-                          left join dwh.d_trading_firm tf
-                                    ON ac.trading_firm_unq_id = tf.trading_firm_unq_id
-                          left join dwh.d_liquidity_indicator li
-                                    ON src.real_exchange_id = li.exchange_id and
-                                       src.trade_liquidity_indicator = li.trade_liquidity_indicator and
-                                       li.is_active = true
-                          left join dwh.d_opt_exec_broker eb
-                                    on src.opt_exec_broker_id = eb.opt_exec_broker_id
-                 order by src.trade_date, src.order_creation_date, src.parent_order_id, src.order_creation_time,
-                          src.order_id, src.action_time, src.action_id
+WITH de AS (
+    SELECT exchange_id,
+           last_mkt,
+           activ_exchange_code,
+           mic_code
+    FROM dwh.d_exchange
+    WHERE is_active
+      AND mic_code IS NOT NULL
+),
+mapping AS (
+    SELECT 'de_em' AS mapping_type,
+           exchange_id AS lookup_key,
+           mic_code
+    FROM de
+
+    UNION ALL
+
+    SELECT 'de_dlm',
+           last_mkt,
+           mic_code
+    FROM de
+
+    UNION ALL
+
+    SELECT 'de_activ',
+           activ_exchange_code,
+           mic_code
+    FROM de
+
+    UNION ALL
+
+    SELECT 'de',
+           exchange_id,
+           mic_code
+    FROM de
+
+    UNION ALL
+
+    SELECT 'de',
+           mic_code,
+           mic_code
+    FROM de
+)
+SELECT mapping_type,
+       lookup_key,
+       count(*) AS cnt,
+       count(DISTINCT mic_code) AS cnt_distinct_mic,
+       array_agg(DISTINCT mic_code) AS mic_codes
+FROM mapping
+WHERE lookup_key IS NOT NULL
+GROUP BY mapping_type,
+         lookup_key
+HAVING count(*) > 1
+ORDER BY mapping_type,
+         cnt_distinct_mic DESC,
+         cnt DESC;
+
+
+
+WITH conflict_codes AS (
+    SELECT DISTINCT activ_exchange_code AS last_mkt
+    FROM dwh.d_exchange
+    WHERE is_active
+      AND mic_code IS NOT NULL
+      AND activ_exchange_code IS NOT NULL
+    GROUP BY activ_exchange_code
+    HAVING count(DISTINCT mic_code) > 1
+)
+SELECT c.last_mkt,
+
+       ARRAY(
+           SELECT DISTINCT de.mic_code
+           FROM dwh.d_exchange de
+           WHERE de.is_active
+             AND de.mic_code IS NOT NULL
+             AND (
+                    de.exchange_id = c.last_mkt
+                 OR de.mic_code = c.last_mkt
+             )
+       ) AS direct_mic_codes,
+
+       EXISTS (
+           SELECT 1
+           FROM dwh.d_last_market dlm
+           WHERE dlm.last_mkt = c.last_mkt
+       ) AS exists_in_last_market,
+
+       ARRAY(
+           SELECT DISTINCT de.mic_code
+           FROM dwh.d_exchange de
+           WHERE de.is_active
+             AND de.mic_code IS NOT NULL
+             AND de.last_mkt = c.last_mkt
+       ) AS dlm_mic_codes
+
+FROM conflict_codes c
+ORDER BY c.last_mkt;
+
+
+SELECT ss.exchange_id,
+       ss.last_mkt,
+       count(*) AS cnt
+FROM tmp_606_jpm_str_status ss
+WHERE ss.last_mkt IN ('DX', 'Q', 'BT')
+  AND ss.order_status IS DISTINCT FROM '8'
+GROUP BY ss.exchange_id,
+         ss.last_mkt
+ORDER BY ss.last_mkt,
+         cnt DESC;
+
+
+SHOW enable_memoize;
+SHOW enable_bitmapscan;
+SHOW enable_hashjoin;
+SHOW enable_nestloop;
+SHOW work_mem;
+SHOW hash_mem_multiplier;
+
+
+SELECT *
+FROM staging.away_exchange_mapping
+WHERE exchange_from = 'ISEF'
+  AND exchange_code = 'Q';
+
+SET enable_memoize = on;
+
+SHOW enable_memoize;
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+CREATE TEMP TABLE tmp_606_jpm_src
+WITH (parallel_workers = 4)
+-- ON COMMIT DROP
+AS
+
+WITH active_exchange AS MATERIALIZED (
+    SELECT exchange_id,
+           last_mkt,
+           activ_exchange_code,
+           mic_code
+    FROM dwh.d_exchange
+    WHERE is_active
+      AND mic_code IS NOT NULL
+),
+
+map_em AS (
+    SELECT exchange_id,
+           MIN(mic_code) AS mic_code
+    FROM active_exchange
+    GROUP BY exchange_id
+),
+
+map_dlm AS (
+    SELECT last_mkt,
+           MIN(mic_code) AS mic_code
+    FROM active_exchange
+    WHERE last_mkt IS NOT NULL
+    GROUP BY last_mkt
+),
+
+map_direct AS (
+    SELECT lookup_key,
+           MIN(mic_code) AS mic_code
+    FROM (
+        SELECT exchange_id AS lookup_key,
+               mic_code
+        FROM active_exchange
+
+        UNION ALL
+
+        SELECT mic_code AS lookup_key,
+               mic_code
+        FROM active_exchange
+    ) m
+    WHERE lookup_key IS NOT NULL
+    GROUP BY lookup_key
+),
+
+map_activ AS MATERIALIZED (
+    SELECT k.activ_exchange_code,
+           m.mic_code
+    FROM (
+        SELECT DISTINCT activ_exchange_code
+        FROM active_exchange
+        WHERE activ_exchange_code IS NOT NULL
+    ) k
+
+    CROSS JOIN LATERAL (
+        SELECT de.mic_code
+        FROM dwh.d_exchange de
+        WHERE de.activ_exchange_code = k.activ_exchange_code
+          AND de.mic_code IS NOT NULL
+          AND de.is_active
+        LIMIT 1
+    ) m
+)
+
+SELECT
+       TO_CHAR(
+           TO_DATE(so.status_date_id::varchar, 'YYYYMMDD'),
+           'DD/MM/YYYY'
+       )::varchar AS trade_date,
+
+       TO_CHAR(
+           TO_DATE(so.create_date_id::varchar, 'YYYYMMDD'),
+           'DD/MM/YYYY'
+       )::varchar AS order_creation_date,
+
+       TO_CHAR(
+           so.create_time,
+           'HH24:MI:SS.MS'
+       )::varchar AS order_creation_time,
+
+       so.parent_client_order_id AS parent_order_id,
+       so.client_order_id AS order_id,
+       so.ex_destination,
+       so.instrument_id,
+       so.instrument_type_id,
+       so.sub_strategy_id,
+       so.sub_strategy_desc,
+       so.strtg_decision_reason_code,
+       so.exchange_id,
+       so.side,
+       so.open_close,
+       so.order_qty,
+       so.price,
+       so.stop_price,
+       so.order_type_id,
+       so.exec_instruction,
+       so.multileg_reporting_type,
+       so.time_in_force_id,
+       so.account_id,
+       so.trading_firm_id,
+       ss.order_status,
+
+       TO_CHAR(
+           ss.exec_time,
+           'DD/MM/YYYY'
+       )::varchar AS action_date,
+
+       TO_CHAR(
+           ss.exec_time,
+           'HH24:MI:SS.MS'
+       )::varchar AS action_time,
+
+       ss.exch_exec_id AS action_id,
+       ss.is_busted,
+
+       CASE
+           WHEN ss.order_status = '4'
+               THEN so.order_qty - ss.cum_qty
+           ELSE ss.last_qty
+       END AS action_qty,
+
+       ss.last_px AS execution_price,
+       ss.mic_code AS mic_code,
+
+       (
+           CASE
+               WHEN em.exchange_to IS NOT NULL
+                   THEN COALESCE(de_em.mic_code, em.exchange_to)
+
+               WHEN de.mic_code IS NOT NULL
+                   THEN de.mic_code
+
+               WHEN dlm.last_mkt IS NOT NULL
+                   THEN COALESCE(de_dlm.mic_code, dlm.last_mkt)
+
+               WHEN de_activ.mic_code IS NOT NULL
+                   THEN de_activ.mic_code
+
+               ELSE ss.last_mkt
+           END
+       )::varchar AS last_mkt_mic,
+
+       e.real_exchange_id,
+       ss.trade_liquidity_indicator,
+       so.client_id_text,
+       'N'::varchar AS further_routable_flag,
+       'N'::varchar AS ioi_flag,
+
+       (
+           CASE
+               WHEN ss.order_status = '5'
+                   THEN TO_CHAR(
+                       ss.exec_time,
+                       'YYYY-MM-DD  HH24:MI:SS.MS'
+                   )
+               ELSE NULL
+           END
+       )::varchar AS order_modified_ts,
+
+       ss.payment_for_order_flow_received::varchar,
+       ss.payment_for_profit_sharing_received::varchar,
+       ss.rebate_received_for_order_execution::varchar,
+       ss.fee_paid_for_order_execution::varchar,
+       ss.net_fee_rebate::varchar,
+       ss.net_amount_paid_received::varchar,
+       ss.net_rate_per_share::varchar,
+
+       'N' AS is_parent,
+       so.cmta,
+       ss.ftr_cmta,
+       so.opt_exec_broker_id,
+       so.fx_ex_destination,
+       so.target_location_id
+
+FROM tmp_606_jpm_str_ord so
+
+LEFT JOIN tmp_606_jpm_str_status ss
+    ON so.order_id = ss.order_id
+
+LEFT JOIN dwh.d_exchange e
+    ON so.exchange_id = e.exchange_id
+   AND e.is_active = TRUE
+
+LEFT JOIN staging.away_exchange_mapping em
+    ON ss.exchange_id = em.exchange_from
+   AND ss.last_mkt = em.exchange_code
+
+LEFT JOIN map_em de_em
+    ON de_em.exchange_id = em.exchange_to
+
+LEFT JOIN dwh.d_last_market dlm
+    ON ss.last_mkt = dlm.last_mkt
+
+LEFT JOIN map_dlm de_dlm
+    ON de_dlm.last_mkt = dlm.last_mkt
+
+LEFT JOIN map_activ de_activ
+    ON de_activ.activ_exchange_code = ss.last_mkt
+
+LEFT JOIN map_direct de
+    ON de.lookup_key = ss.last_mkt
+
+WHERE COALESCE(ss.order_status, '-1') <> '8';
