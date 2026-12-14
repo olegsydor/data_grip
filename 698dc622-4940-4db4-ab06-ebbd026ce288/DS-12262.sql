@@ -533,3 +533,6 @@ raise notice '%, %', l_start_date_id, l_end_date_id;
 end ;
 $function$
 ;
+
+select * from genesis2.broker_comm_rate
+where rate_id = 1133
