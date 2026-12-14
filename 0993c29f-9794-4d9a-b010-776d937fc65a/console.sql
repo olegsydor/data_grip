@@ -1,28 +1,28 @@
 -- https://dashfinancial.atlassian.net/browse/DS-12473
 
 select *
-from dash360.report_ihs_markit_606a_jpm_execution_report(p_trading_firm_ids => array ['jpmemm'],
+from trash.so_report_ihs_markit_606a_jpm_execution_report(p_trading_firm_ids => array ['jpmemm'],
                                                          p_start_date_id => 20261101, p_end_date_id => 20261130);
 
 
--- DROP FUNCTION trash.report_ihs_markit_606a_jpm_execution_report(int4, int4, _varchar, _int8);
+-- DROP FUNCTION trash.so_report_ihs_markit_606a_jpm_execution_report(int4, int4, _varchar, _int8);
 
-CREATE FUNCTION trash.report_ihs_markit_606a_jpm_execution_report(p_start_date_id integer DEFAULT NULL::integer,
-                                                                               p_end_date_id integer DEFAULT NULL::integer,
-                                                                               p_trading_firm_ids character varying[] DEFAULT '{}'::character varying[],
-                                                                               p_account_ids bigint[] DEFAULT '{}'::bigint[])
-    RETURNS TABLE
+create function trash.so_report_ihs_markit_606a_jpm_execution_report(p_start_date_id integer default null::integer,
+                                                                               p_end_date_id integer default null::integer,
+                                                                               p_trading_firm_ids character varying[] default '{}'::character varying[],
+                                                                               p_account_ids bigint[] default '{}'::bigint[])
+    returns table
             (
                 export_row text
             )
-    LANGUAGE plpgsql
-AS
+    language plpgsql
+as
 $function$
-    -- SY 20260826 https://dashfinancial.atlassian.net/browse/DS-11929 exec_type'G' has been added
+-- SY 20260826 https://dashfinancial.atlassian.net/browse/DS-11929 exec_type'G' has been added
 -- SO 20261214 https://dashfinancial.atlassian.net/browse/DS-12473 performance improvement
-DECLARE
+declare
     l_row_cnt           integer;
-    l_row_cnt_ integer;
+    l_row_cnt_          integer;
     l_start_date_id     integer;
     l_end_date_id       integer;
     l_gtc_start_date_id integer;
@@ -56,32 +56,31 @@ begin
         l_end_date_id := (to_char(NOW(), 'YYYYMMDD'))::integer;
     end if;
 
-    l_gtc_start_date_id :=
-            to_char((to_date(l_start_date_id::varchar, 'YYYYMMDD')::date - interval '12  month'), 'YYYYMMDD');
+    l_gtc_start_date_id := to_char((to_date(l_start_date_id::varchar, 'YYYYMMDD')::date - interval '12  month'), 'YYYYMMDD');
 
-    select public.load_log(l_load_id, l_step_id, left('  trading_firm_ids = ' || p_trading_firm_ids::varchar, 200), 0,
+    select public.load_log(l_load_id, l_step_id, left('trading_firm_ids = ' || p_trading_firm_ids::varchar, 200), 0,
                            'O')
     into l_step_id;
-    select public.load_log(l_load_id, l_step_id, left(' account_ids = ' || p_account_ids::varchar, 200), 0, 'O')
+    select public.load_log(l_load_id, l_step_id, left('account_ids = ' || p_account_ids::varchar, 200), 0, 'O')
     into l_step_id;
     select public.load_log(l_load_id, l_step_id,
-                           '  Period:  l_start_date_id  =  ' || l_start_date_id::varchar || ',  l_end_date_id  =  ' ||
+                           'Period: l_start_date_id = ' || l_start_date_id::varchar || ', l_end_date_id = ' ||
                            l_end_date_id::varchar, 0, 'O')
     into l_step_id;
 
 
     --  accounts  parallel  temp  table
-    execute 'DROP  TABLE  IF  EXISTS  tmp_606_jpm_accounts;';
+    drop  table  if  exists  tmp_606_jpm_accounts;
     create temp table tmp_606_jpm_accounts
 --         with (parallel_workers = 4)
 --         ON COMMIT drop
     as
     select ac.account_id, ac.trading_firm_id
     from dwh.d_account ac
-    where 1 = 1
-      and (ac.trading_firm_id = any (:p_trading_firm_ids)
+    where true
+      and (ac.trading_firm_id = any (p_trading_firm_ids)
         or
-           ac.account_id = any (:p_account_ids)
+           ac.account_id = any (p_account_ids)
         )
     --and  ac.cat_report_on_behalf_of  =  coalesce(l_is_cat_obo_account,  ac.cat_report_on_behalf_of)
     --and  case  when  l_is_cat_obo_account  is  not  null  then  ac.cat_report_on_behalf_of  =  l_is_cat_obo_account  else  true  end
@@ -91,7 +90,7 @@ begin
 
     analyze tmp_606_jpm_accounts;
 
-    select public.load_log(l_load_id, l_step_id, 'Accounts inserted  into  tmp', l_row_cnt, 'I')
+    select public.load_log(l_load_id, l_step_id, 'Accounts inserted into tmp', l_row_cnt, 'I')
     into l_step_id;
 
     --  street  FYC  temp  table
@@ -171,25 +170,25 @@ begin
                       and so.parent_order_id is not null
                       and so.create_date_id between l_start_date_id
                          and l_end_date_id
-                      and so.trans_type <> 'f'
+                      and so.trans_type <> 'F'
                       and so.multileg_reporting_type in ('1', '2')
 
              join lateral (
-        (select po.client_order_id
-         from dwh.client_order po
-         where po.order_id = f.parent_order_id
-           and po.create_date_id between l_start_date_id
-             and l_end_date_id
-         limit 1)
-        union all
-        (select po.client_order_id
-         from dwh.client_order po
-         where po.order_id = f.parent_order_id
-           and po.create_date_id >= l_gtc_start_date_id
-           and po.create_date_id < l_start_date_id
-         limit 1)
-        limit 1
-        ) po on true
+                            (select po.client_order_id
+                             from dwh.client_order po
+                             where po.order_id = f.parent_order_id
+                               and po.create_date_id between l_start_date_id and l_end_date_id
+                               and po.create_date_id <= so.create_date_id
+                             limit 1)
+                            union all
+                            (select po.client_order_id
+                             from dwh.client_order po
+                             where po.order_id = f.parent_order_id
+                               and po.create_date_id >= l_gtc_start_date_id
+                               and po.create_date_id < l_start_date_id
+                             limit 1)
+                            limit 1
+                            ) po on true
              left join lateral (
         select j.fix_message ->> '439' AS so_cmta,
                j.fix_message ->> '100' AS so_ex_dest,
@@ -197,8 +196,8 @@ begin
         from fix_capture.fix_message_json j
         where j.fix_message_id = so.fix_message_id
           and j.date_id = so.create_date_id
-          and j.date_id between :l_start_date_id
-            and :l_end_date_id
+          and j.date_id between l_start_date_id
+            and l_end_date_id
         limit 1
         ) fx on true
     where f.is_parent = 0;
@@ -884,41 +883,39 @@ begin
           from dwh.d_ex_destination ed
                    join dwh.d_exchange ex
                         on ed.exchange_id = ex.exchange_id
-          where ed.is_active = true
-            and ex.is_active = true
-          group by ed.ex_destination_code
-                 , ed.instrument_type_id
-          order by 1, 2) ed
-         ON src.ex_destination = ed.ex_destination_code
-             and src.instrument_type_id = ed.instrument_type_id
+          where ed.is_active
+            and ex.is_active
+          group by ed.ex_destination_code, ed.instrument_type_id
+          order by 1, 2) ed on src.ex_destination = ed.ex_destination_code and src.instrument_type_id = ed.instrument_type_id
              left join dwh.d_exchange e
-                       ON src.exchange_id = e.exchange_id and e.is_active = true
+                       on src.exchange_id = e.exchange_id and e.is_active = true
              left join dwh.d_target_strategy ts
-                       ON src.sub_strategy_id = ts.target_strategy_id
+                       on src.sub_strategy_id = ts.target_strategy_id
              left join dwh.d_strategy_decision_reason_code sdrc
-                       ON src.strtg_decision_reason_code = sdrc.strategy_decision_reason_code
+                       on src.strtg_decision_reason_code = sdrc.strategy_decision_reason_code
              left join dwh.d_instrument i
-                       ON src.instrument_id = i.instrument_id
+                       on src.instrument_id = i.instrument_id
              left join dwh.d_option_contract oc
-                       ON i.instrument_id = oc.instrument_id
+                       on i.instrument_id = oc.instrument_id
              left join dwh.d_order_type ot
-                       ON src.order_type_id = ot.order_type_id
+                       on src.order_type_id = ot.order_type_id
              left join staging.exec_instruction xi
-                       ON src.exec_instruction = xi.exec_instruction_id
+                       on src.exec_instruction = xi.exec_instruction_id
              left join dwh.d_time_in_force tif
-                       ON src.time_in_force_id = tif.tif_id
+                       on src.time_in_force_id = tif.tif_id
              left join dwh.d_account ac
-                       ON src.account_id = ac.account_id
+                       on src.account_id = ac.account_id
              left join dwh.d_order_capacity cpt
-                       ON ac.eq_order_capacity = cpt.order_capacity_id
+                       on ac.eq_order_capacity = cpt.order_capacity_id
              left join dwh.d_trading_firm tf
-                       ON ac.trading_firm_unq_id = tf.trading_firm_unq_id
+                       on ac.trading_firm_unq_id = tf.trading_firm_unq_id
              left join dwh.d_liquidity_indicator li
-                       ON src.real_exchange_id = li.exchange_id and
+                       on src.real_exchange_id = li.exchange_id and
                           src.trade_liquidity_indicator = li.trade_liquidity_indicator and
                           li.is_active = true
              left join dwh.d_opt_exec_broker eb
                        on src.opt_exec_broker_id = eb.opt_exec_broker_id;
+
  get diagnostics l_row_cnt = row_count;
     raise notice 'l_row_cnt = %', l_row_cnt;
 
@@ -1002,6 +999,20 @@ begin
 end;
 $function$
 ;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 EXPLAIN
 SELECT f.order_id,
