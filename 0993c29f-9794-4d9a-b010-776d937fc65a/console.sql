@@ -29,6 +29,10 @@ FROM trash.so_report_ihs_markit_606a_jpm_execution_report(
 );
 
 
+
+
+
+
 -- DROP FUNCTION trash.so_report_ihs_markit_606a_jpm_execution_report(int4, int4, _varchar, _int8);
 
 create function trash.so_report_ihs_markit_606a_jpm_execution_report(p_start_date_id integer default null::integer,
@@ -742,7 +746,62 @@ begin
     select public.load_log(l_load_id, l_step_id, 'Inserted  into  tmp_606_jpm_src  ', l_row_cnt + l_row_cnt_, 'I')
     into l_step_id;
 
+    drop TABLE if exists tmp_606_exec_instruction;
+    CREATE TEMP TABLE tmp_606_exec_instruction AS
+SELECT exec_instruction_id,
+       exec_instruction_name
+FROM staging.exec_instruction;
+
+ANALYZE tmp_606_exec_instruction;
+
+
+    DROP TABLE IF EXISTS tmp_606_instrument_ids;
+
+CREATE TEMP TABLE tmp_606_instrument_ids AS
+SELECT DISTINCT instrument_id
+FROM tmp_606_jpm_src
+WHERE instrument_id IS NOT NULL;
+
+ANALYZE tmp_606_instrument_ids;
+
+SELECT count(*)
+FROM tmp_606_instrument_ids;
+
+
+DROP TABLE IF EXISTS tmp_606_instrument_mapping;
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+CREATE TEMP TABLE tmp_606_instrument_mapping AS
+SELECT k.instrument_id,
+       i.symbol,
+       i.last_trade_date,
+       oc.put_call,
+       oc.opra_symbol,
+       oc.strike_price
+
+FROM tmp_606_instrument_ids k
+
+LEFT JOIN LATERAL (
+    SELECT i.instrument_id,
+           i.symbol,
+           i.last_trade_date
+    FROM dwh.d_instrument i
+    WHERE i.instrument_id = k.instrument_id
+    OFFSET 0
+) i ON TRUE
+
+LEFT JOIN LATERAL (
+    SELECT oc.put_call,
+           oc.opra_symbol,
+           oc.strike_price
+    FROM dwh.d_option_contract oc
+    WHERE oc.instrument_id = i.instrument_id
+    OFFSET 0
+) oc ON TRUE;
+ANALYZE tmp_606_instrument_mapping;
+
     drop table if exists t_result;
+    EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
     create temp table t_result as
     select src.trade_date
          , src.order_creation_date
@@ -775,21 +834,21 @@ begin
                         end
                 else
                     case
-                        when src.side = '1' and src.open_close = 'O' and oc.put_call = '1'
+                        when src.side = '1' and src.open_close = 'O' and im.put_call = '1'
                             then 'C' --  C  =  Buy  Call  Open
-                        when src.side = '1' and src.open_close = 'C' and oc.put_call = '1'
+                        when src.side = '1' and src.open_close = 'C' and im.put_call = '1'
                             then 'D' --  D  =  Buy  Call  Closed
-                        when src.side = '1' and src.open_close = 'O' and oc.put_call = '0'
+                        when src.side = '1' and src.open_close = 'O' and im.put_call = '0'
                             then 'F' --  F  =  Buy  Put  Open
-                        when src.side = '1' and src.open_close = 'C' and oc.put_call = '0'
+                        when src.side = '1' and src.open_close = 'C' and im.put_call = '0'
                             then 'G' --  G  =  Buy  Put  Closed
-                        when src.side = '2' and src.open_close = 'O' and oc.put_call = '1'
+                        when src.side = '2' and src.open_close = 'O' and im.put_call = '1'
                             then 'H' --  H  =  Sell  Call  Open
-                        when src.side = '2' and src.open_close = 'C' and oc.put_call = '1'
+                        when src.side = '2' and src.open_close = 'C' and im.put_call = '1'
                             then 'J' --  J  =  Sell  Call  Closed
-                        when src.side = '2' and src.open_close = 'O' and oc.put_call = '0'
+                        when src.side = '2' and src.open_close = 'O' and im.put_call = '0'
                             then 'I' --  I  =  Sell  Put  Open
-                        when src.side = '2' and src.open_close = 'C' and oc.put_call = '0'
+                        when src.side = '2' and src.open_close = 'C' and im.put_call = '0'
                             then 'K' --  K  =  Sell  Put  Closed
                         end
         end)::varchar                                                           as side
@@ -889,10 +948,10 @@ begin
          , null::varchar                                                        as oms_provider     --  leave  blank
          , null::varchar                                                        as isin             --  leave  blank
          , null::varchar                                                        as cusip            --  leave  blank
-         , i.symbol                                                             as ticker_symbol
-         , oc.opra_symbol                                                       as options_symbol
-         , oc.strike_price                                                      as strike_price
-         , to_char(i.last_trade_date, 'DD/MM/YYYY')::varchar                    as expiration_date
+         , im.symbol                                                             as ticker_symbol
+         , im.opra_symbol                                                       as options_symbol
+         , im.strike_price                                                      as strike_price
+         , to_char(im.last_trade_date, 'DD/MM/YYYY')::varchar                    as expiration_date
          , (case
                 when src.exec_instruction like '1%' then 'NH' --  Not  Held
                 when src.exec_instruction like '5%' then 'H' --  Held
@@ -946,14 +1005,12 @@ begin
                        on src.sub_strategy_id = ts.target_strategy_id
              left join dwh.d_strategy_decision_reason_code sdrc
                        on src.strtg_decision_reason_code = sdrc.strategy_decision_reason_code
-             left join dwh.d_instrument i
-                       on src.instrument_id = i.instrument_id
-             left join dwh.d_option_contract oc
-                       on i.instrument_id = oc.instrument_id
+            LEFT JOIN tmp_606_instrument_mapping im
+    ON src.instrument_id = im.instrument_id
              left join dwh.d_order_type ot
                        on src.order_type_id = ot.order_type_id
-             left join staging.exec_instruction xi
-                       on src.exec_instruction = xi.exec_instruction_id
+LEFT JOIN tmp_606_exec_instruction xi
+    ON src.exec_instruction = xi.exec_instruction_id
              left join dwh.d_time_in_force tif
                        on src.time_in_force_id = tif.tif_id
              left join dwh.d_account ac
@@ -985,6 +1042,7 @@ begin
     return query
         select 'Trade  Date,Order  Creation  Date,Order  Creation  Time,Parent  Order_ID,Order  ID,Directed  Venue,Execution  Strategy  Name,Destination  ID,Side,Order  Size,Stop  Price,Limit  Price,Trading  Currency,Order  Type,Special  Handling  Instructions,Pegged  Status,Time  in  Force,Capacity,Recv_Method,Trader,Reporting  Entity,Client  Account,Client  Name,Order  Status,Action  Date,Action  Time,Action  ID,Action  Size,Execution  Price,Execution  Status,Last  Market,Last  Liquidity,OMS  provider,ISIN,Cusip,Ticker  Symbol,Options  Symbol,Strike  Price(Options),Expiration  Date(Options),Held  Status,Settlement  Type,Payment  for  Order  Flow  Received,Payment  for  Profit  Sharing  Received,Rebate  received  for  Order  execution,Fee  paid  for  Order  execution,Net  Fee/Rebate,Net  Amount  Paid/Received,Net  Rate(Per  Share),Further  Routable  Flag,IOI  Flag,Order  Modified  Timestamp,CMTA,Exec  Broker'::text;
     return query
+        EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
         select array_to_string(array [
                                    s.trade_date::varchar , --  as  "Trade  Date"
                                    s.order_creation_date::varchar , --  as  "Order  Creation  Date"
@@ -2667,3 +2725,230 @@ LEFT JOIN map_direct de
     ON de.lookup_key = ss.last_mkt
 
 WHERE COALESCE(ss.order_status, '-1') <> '8';
+
+
+
+SELECT count(*) AS cnt_total,
+
+       count(DISTINCT parent_order_id)
+           AS cnt_unique_parent,
+
+       count(DISTINCT (parent_order_id, create_date_id))
+           AS cnt_unique_parent_date,
+
+       count(DISTINCT fix_message_id)
+           AS cnt_unique_fix,
+
+       count(DISTINCT (fix_message_id, create_date_id))
+           AS cnt_unique_fix_date
+
+FROM tmp_606_jpm_str_ord;
+
+SELECT indexname,
+       indexdef
+FROM pg_indexes
+WHERE schemaname = 'dwh'
+  AND tablename = 'd_option_contract'
+ORDER BY indexname;
+
+
+CREATE TEMP TABLE tmp_606_exec_instruction AS
+SELECT exec_instruction_id,
+       exec_instruction_name
+FROM staging.exec_instruction;
+
+ANALYZE tmp_606_exec_instruction;
+
+SELECT count(*),
+       count(DISTINCT exec_instruction_id)
+FROM tmp_606_exec_instruction;
+
+
+DROP TABLE IF EXISTS tmp_606_instrument_ids;
+
+CREATE TEMP TABLE tmp_606_instrument_ids AS
+SELECT DISTINCT instrument_id
+FROM tmp_606_jpm_src
+WHERE instrument_id IS NOT NULL;
+
+ANALYZE tmp_606_instrument_ids;
+
+SELECT count(*)
+FROM tmp_606_instrument_ids;
+
+
+DROP TABLE IF EXISTS tmp_606_instrument_mapping;
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+CREATE TEMP TABLE tmp_606_instrument_mapping AS
+SELECT k.instrument_id,
+       i.symbol,
+       i.last_trade_date,
+       oc.put_call,
+       oc.opra_symbol,
+       oc.strike_price
+
+FROM tmp_606_instrument_ids k
+
+LEFT JOIN LATERAL (
+    SELECT i.instrument_id,
+           i.symbol,
+           i.last_trade_date
+    FROM dwh.d_instrument i
+    WHERE i.instrument_id = k.instrument_id
+    OFFSET 0
+) i ON TRUE
+
+LEFT JOIN LATERAL (
+    SELECT oc.put_call,
+           oc.opra_symbol,
+           oc.strike_price
+    FROM dwh.d_option_contract oc
+    WHERE oc.instrument_id = i.instrument_id
+    OFFSET 0
+) oc ON TRUE;
+ANALYZE tmp_606_instrument_mapping;
+
+SELECT count(*) AS cnt_total,
+       count(DISTINCT instrument_id) AS cnt_unique,
+       count(opra_symbol) AS cnt_with_opra_symbol,
+       count(symbol) AS cnt_with_symbol
+FROM tmp_606_instrument_mapping;
+
+
+SELECT count(*) AS cnt_total,
+       count(*) FILTER (
+           WHERE f.parent_order_id
+               IS DISTINCT FROM so.parent_order_id
+       ) AS cnt_different_parent
+FROM tmp_606_jpm_fyc_both_ord f
+JOIN tmp_606_jpm_str_ord so
+    ON so.order_id = f.order_id
+WHERE f.is_parent = 0;
+
+
+DROP TABLE IF EXISTS tmp_606_jpm_str_ord_base;
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+CREATE TEMP TABLE tmp_606_jpm_str_ord_base AS
+SELECT f.status_date_id,
+       f.trading_firm_id,
+       f.parent_order_id AS lookup_parent_order_id,
+       so.create_date_id,
+       so.create_time,
+       so.client_order_id,
+       so.parent_order_id,
+       so.order_id,
+       so.side,
+       so.order_qty,
+       so.exec_instruction,
+       so.price,
+       so.stop_price,
+       so.ex_destination,
+       so.exchange_id,
+       so.multileg_reporting_type,
+       so.order_type_id,
+       so.fix_message_id,
+       so.instrument_id,
+       f.instrument_type_id,
+       so.sub_strategy_id,
+       so.sub_strategy_desc,
+       so.strtg_decision_reason_code,
+       so.open_close,
+       so.time_in_force_id,
+       so.account_id,
+       so.client_id_text,
+       so.opt_exec_broker_id
+FROM tmp_606_jpm_fyc_both_ord f
+JOIN dwh.client_order so
+    ON so.order_id = f.order_id
+   AND so.parent_order_id IS NOT NULL
+   AND so.create_date_id BETWEEN 20261101 AND 20261130
+   AND so.trans_type <> 'F'
+   AND so.multileg_reporting_type IN ('1', '2')
+WHERE f.is_parent = 0;
+
+
+ANALYZE tmp_606_jpm_str_ord_base;
+
+
+DROP TABLE IF EXISTS tmp_606_parent_keys;
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+CREATE TEMP TABLE tmp_606_parent_keys AS
+SELECT DISTINCT
+       lookup_parent_order_id AS parent_order_id,
+       create_date_id
+FROM tmp_606_jpm_str_ord_base;
+
+ANALYZE tmp_606_parent_keys;
+
+
+DROP TABLE IF EXISTS tmp_606_parent_mapping;
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+CREATE TEMP TABLE tmp_606_parent_mapping AS
+SELECT k.parent_order_id,
+       k.create_date_id,
+       po.client_order_id AS parent_client_order_id
+FROM tmp_606_parent_keys k
+JOIN LATERAL (
+    (
+        SELECT po.client_order_id
+        FROM dwh.client_order po
+        WHERE po.order_id = k.parent_order_id
+          AND po.create_date_id BETWEEN 20261101 AND 20261130
+          AND po.create_date_id <= k.create_date_id
+        LIMIT 1
+    )
+
+    UNION ALL
+
+    (
+        SELECT po.client_order_id
+        FROM dwh.client_order po
+        WHERE po.order_id = k.parent_order_id
+          AND po.create_date_id >= 20251101
+          AND po.create_date_id < 20261101
+        LIMIT 1
+    )
+
+    LIMIT 1
+) po ON TRUE;
+
+ANALYZE tmp_606_parent_mapping;
+DROP TABLE IF EXISTS tmp_606_fix_keys;
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+CREATE TEMP TABLE tmp_606_fix_keys AS
+SELECT DISTINCT
+       fix_message_id,
+       create_date_id
+FROM tmp_606_jpm_str_ord_base
+WHERE fix_message_id IS NOT NULL;
+
+ANALYZE tmp_606_fix_keys;
+
+
+DROP TABLE IF EXISTS tmp_606_fix_mapping;
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+CREATE TEMP TABLE tmp_606_fix_mapping AS
+SELECT k.fix_message_id,
+       k.create_date_id,
+       fx.so_cmta,
+       fx.so_ex_dest,
+       fx.so_target_location_id
+FROM tmp_606_fix_keys k
+LEFT JOIN LATERAL (
+    SELECT j.fix_message ->> '439' AS so_cmta,
+           j.fix_message ->> '100' AS so_ex_dest,
+           j.fix_message ->> '143' AS so_target_location_id
+    FROM fix_capture.fix_message_json j
+    WHERE j.fix_message_id = k.fix_message_id
+      AND j.date_id = k.create_date_id
+      AND j.date_id BETWEEN 20261101 AND 20261130
+    LIMIT 1
+) fx ON TRUE;
+
+ANALYZE tmp_606_fix_mapping;
