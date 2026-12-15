@@ -239,8 +239,9 @@ JOIN dwh.client_order so
 WHERE f.is_parent = 0;
 
 GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
-
 ANALYZE tmp_606_jpm_str_ord_base;
+   select public.load_log(l_load_id, l_step_id, 'tmp_606_jpm_str_ord_base', l_row_cnt, 'I')
+    into l_step_id;
 
 RAISE NOTICE 'AU1: Street orders base: % rows, duration: %',
     l_row_cnt,
@@ -265,11 +266,13 @@ GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
 
 ANALYZE tmp_606_parent_keys;
 
+
 RAISE NOTICE 'AU2.1: Parent keys: % rows, duration: %',
     l_row_cnt,
     clock_timestamp() - l_step_started_at;
 
-
+   select public.load_log(l_load_id, l_step_id, 'tmp_606_parent_keys', l_row_cnt, 'I')
+    into l_step_id;
 -- ============================================================
 -- AU2.2: Parent order mapping
 -- ============================================================
@@ -309,8 +312,10 @@ JOIN LATERAL (
 ) po ON TRUE;
 
 GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
-
 ANALYZE tmp_606_parent_mapping;
+
+   select public.load_log(l_load_id, l_step_id, 'tmp_606_parent_mapping', l_row_cnt, 'I')
+    into l_step_id;
 
 DROP TABLE tmp_606_parent_keys;
 
@@ -341,7 +346,8 @@ ANALYZE tmp_606_fix_keys;
 RAISE NOTICE 'AU3.1: FIX keys: % rows, duration: %',
     l_row_cnt,
     clock_timestamp() - l_step_started_at;
-
+   select public.load_log(l_load_id, l_step_id, 'tmp_606_fix_keys', l_row_cnt, 'I')
+    into l_step_id;
 
 -- ============================================================
 -- AU3.3: FIX mapping with ordered index access
@@ -379,7 +385,8 @@ LEFT JOIN LATERAL (
 GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
 
 ANALYZE tmp_606_fix_mapping;
-
+   select public.load_log(l_load_id, l_step_id, 'tmp_606_fix_mapping', l_row_cnt, 'I')
+    into l_step_id;
 DROP TABLE tmp_606_fix_keys;
 
 RAISE NOTICE 'AU3.3: Sorted FIX mapping: % rows, duration: %',
@@ -963,13 +970,8 @@ WHERE instrument_id IS NOT NULL;
 
 ANALYZE tmp_606_instrument_ids;
 
-SELECT count(*)
-FROM tmp_606_instrument_ids;
-
-
 DROP TABLE IF EXISTS tmp_606_instrument_mapping;
 
-EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
 CREATE TEMP TABLE tmp_606_instrument_mapping AS
 SELECT k.instrument_id,
        i.symbol,
@@ -1000,7 +1002,6 @@ LEFT JOIN LATERAL (
 ANALYZE tmp_606_instrument_mapping;
 
     drop table if exists t_result;
-    EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
     create temp table t_result as
     select src.trade_date
          , src.order_creation_date
@@ -1204,8 +1205,7 @@ ANALYZE tmp_606_instrument_mapping;
                        on src.sub_strategy_id = ts.target_strategy_id
              left join dwh.d_strategy_decision_reason_code sdrc
                        on src.strtg_decision_reason_code = sdrc.strategy_decision_reason_code
-            LEFT JOIN tmp_606_instrument_mapping im
-    ON src.instrument_id = im.instrument_id
+            LEFT JOIN tmp_606_instrument_mapping im ON src.instrument_id = im.instrument_id
              left join dwh.d_order_type ot
                        on src.order_type_id = ot.order_type_id
 LEFT JOIN tmp_606_exec_instruction xi
@@ -1241,7 +1241,6 @@ LEFT JOIN tmp_606_exec_instruction xi
     return query
         select 'Trade  Date,Order  Creation  Date,Order  Creation  Time,Parent  Order_ID,Order  ID,Directed  Venue,Execution  Strategy  Name,Destination  ID,Side,Order  Size,Stop  Price,Limit  Price,Trading  Currency,Order  Type,Special  Handling  Instructions,Pegged  Status,Time  in  Force,Capacity,Recv_Method,Trader,Reporting  Entity,Client  Account,Client  Name,Order  Status,Action  Date,Action  Time,Action  ID,Action  Size,Execution  Price,Execution  Status,Last  Market,Last  Liquidity,OMS  provider,ISIN,Cusip,Ticker  Symbol,Options  Symbol,Strike  Price(Options),Expiration  Date(Options),Held  Status,Settlement  Type,Payment  for  Order  Flow  Received,Payment  for  Profit  Sharing  Received,Rebate  received  for  Order  execution,Fee  paid  for  Order  execution,Net  Fee/Rebate,Net  Amount  Paid/Received,Net  Rate(Per  Share),Further  Routable  Flag,IOI  Flag,Order  Modified  Timestamp,CMTA,Exec  Broker'::text;
     return query
-        EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
         select array_to_string(array [
                                    s.trade_date::varchar , --  as  "Trade  Date"
                                    s.order_creation_date::varchar , --  as  "Order  Creation  Date"
