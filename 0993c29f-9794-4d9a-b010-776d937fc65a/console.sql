@@ -33,7 +33,7 @@ SELECT *
 FROM trash.so_report_ihs_markit_606a_jpm_execution_report(
     p_trading_firm_ids => ARRAY['jpmemm'],
     p_start_date_id    => 20261201,
-    p_end_date_id      => 20261210
+    p_end_date_id      => 20261205
 );
 
 
@@ -410,7 +410,7 @@ RAISE NOTICE 'AU3.1: FIX keys: % rows, duration: %',
 l_step_started_at := clock_timestamp();
 
 DROP TABLE IF EXISTS tmp_606_fix_mapping;
-
+/*
 CREATE TEMP TABLE tmp_606_fix_mapping AS
 SELECT k.fix_message_id,
        k.create_date_id,
@@ -434,6 +434,27 @@ LEFT JOIN LATERAL (
       AND j.date_id BETWEEN l_start_date_id
                         AND l_end_date_id
     LIMIT 1
+) fx ON TRUE;
+    */
+
+CREATE TEMP TABLE tmp_606_fix_mapping AS
+SELECT k.fix_message_id,
+       k.create_date_id,
+       fx.so_cmta,
+       fx.so_ex_dest,
+       fx.so_target_location_id
+FROM (
+    SELECT fix_message_id,
+           create_date_id
+    FROM tmp_606_fix_keys
+    ORDER BY create_date_id, fix_message_id
+    OFFSET 0
+) k
+LEFT JOIN LATERAL (
+    SELECT cmta as so_cmta,
+           ex_dest AS so_ex_dest,
+           target_location_id AS so_target_location_id
+    FROM trash.get_3_tags(in_fix_message_id := k.fix_message_id, in_date_id := k.create_date_id)
 ) fx ON TRUE;
 
 GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
@@ -4126,3 +4147,28 @@ FROM tmp_606_jpm_str_status old
 FULL JOIN tmp_606_jpm_str_status_v2 new
     ON old.exec_id = new.exec_id
    AND old.exec_date_id = new.exec_date_id;
+
+drop function if exists trash.get_3_tags;
+create or replace function trash.get_3_tags(in_fix_message_id bigint, in_date_id integer)
+    returns table
+            (
+                cmta               text,
+                ex_dest            text,
+                target_location_id text
+            )
+    language plpgsql
+    stable parallel safe
+as
+$function$
+begin
+    return query
+        select j.fix_message ->> '439' as cmta,
+               j.fix_message ->> '100' as ex_dest,
+               j.fix_message ->> '143' as target_location_id
+        from fix_capture.fix_message_json j
+        where j.fix_message_id = in_fix_message_id
+          and j.date_id = in_date_id
+        limit 1;
+end;
+$function$
+;
