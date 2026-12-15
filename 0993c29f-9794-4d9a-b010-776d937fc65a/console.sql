@@ -70,8 +70,8 @@ begin
 
 
     --  accounts  parallel  temp  table
-    drop  table  if  exists  tmp_606_jpm_accounts;
-    create temp table tmp_606_jpm_accounts
+    drop  table  if  exists  trash.tmp_606_jpm_accounts;
+    create table trash.tmp_606_jpm_accounts
 --         with (parallel_workers = 4)
 --         ON COMMIT drop
     as
@@ -88,14 +88,14 @@ begin
     get diagnostics l_row_cnt = row_count;
     raise notice 'l_row_cnt = %', l_row_cnt;
 
-    analyze tmp_606_jpm_accounts;
+    analyze trash.tmp_606_jpm_accounts;
 
     select public.load_log(l_load_id, l_step_id, 'Accounts inserted into tmp', l_row_cnt, 'I')
     into l_step_id;
 
     --  street  FYC  temp  table
-    drop  table  if  exists  tmp_606_jpm_fyc_both_ord;
-    create temp table tmp_606_jpm_fyc_both_ord
+    drop  table  if  exists  trash.tmp_606_jpm_fyc_both_ord;
+    create table trash.tmp_606_jpm_fyc_both_ord
         with (parallel_workers = 4)
 --                                                ON COMMIT drop
     as
@@ -106,7 +106,7 @@ begin
          , f.parent_order_id
          , ac.trading_firm_id
          , to_char(f.routed_time, 'YYYYMMDD')::integer as order_routed_date_id
-    from tmp_606_jpm_accounts ac
+    from trash.tmp_606_jpm_accounts ac
              join lateral
         (
         select f.order_id
@@ -124,13 +124,13 @@ begin
     get diagnostics l_row_cnt = row_count;
     raise notice 'l_row_cnt = %', l_row_cnt;
 
-    analyze  tmp_606_jpm_fyc_both_ord;
+    analyze  trash.tmp_606_jpm_fyc_both_ord;
 
     select public.load_log(l_load_id, l_step_id, 'Both FYC orders insert into tmp', l_row_cnt, 'I')
     into l_step_id;
 
-    drop table if exists tmp_606_jpm_str_ord;
-    create temp table tmp_606_jpm_str_ord
+    drop table if exists trash.tmp_606_jpm_str_ord;
+    create table trash.tmp_606_jpm_str_ord
         with (parallel_workers = 4)
     as
     select f.status_date_id,
@@ -164,7 +164,7 @@ begin
            so.opt_exec_broker_id,
            fx.so_ex_dest            AS fx_ex_destination,
            fx.so_target_location_id AS target_location_id
-    from tmp_606_jpm_fyc_both_ord f
+    from trash.tmp_606_jpm_fyc_both_ord f
              join dwh.client_order so
                   on so.order_id = f.order_id
                       and so.parent_order_id is not null
@@ -205,14 +205,14 @@ begin
     get diagnostics l_row_cnt = row_count;
     raise notice 'l_row_cnt = %', l_row_cnt;
 
-    analyze tmp_606_jpm_str_ord;
+    analyze trash.tmp_606_jpm_str_ord;
 
     select public.load_log(l_load_id, l_step_id, 'Street orders insert into tmp', l_row_cnt, 'I')
     into l_step_id;
 
     --  parent  orders  temp  table
-    drop table if exists tmp_606_jpm_par_ord;
-    create temp table tmp_606_jpm_par_ord
+    drop table if exists trash.tmp_606_jpm_par_ord;
+    create table trash.tmp_606_jpm_par_ord
         with (parallel_workers = 4)
     as
     select f.status_date_id,
@@ -245,7 +245,7 @@ begin
            po.opt_exec_broker_id,
            fx.po_ex_dest            as fx_ex_destination,
            fx.po_target_location_id as target_location_id
-    from tmp_606_jpm_fyc_both_ord f
+    from trash.tmp_606_jpm_fyc_both_ord f
              join lateral (
         (select po.*
          from dwh.client_order po
@@ -287,14 +287,14 @@ begin
     get diagnostics l_row_cnt = row_count;
     raise notice 'l_row_cnt = %', l_row_cnt;
 
-    analyze tmp_606_jpm_par_ord;
+    analyze trash.tmp_606_jpm_par_ord;
 
     select public.load_log(l_load_id, l_step_id, 'Parent orders insert into tmp', l_row_cnt, 'I')
     into l_step_id;
 
     --  street  ord  statuses  temp  table
-    drop table if exists tmp_606_jpm_str_status;
-    create temp table tmp_606_jpm_str_status
+    drop table if exists trash.tmp_606_jpm_str_status;
+    create table trash.tmp_606_jpm_str_status
         with (parallel_workers = 4)
 -- on commit drop
     as
@@ -347,7 +347,7 @@ begin
            tr.trade_record_id,
            tr.cmta                                    AS ftr_cmta,
            tr.exec_broker                             AS ftr_exec_broker
-    from tmp_606_jpm_str_ord s
+    from trash.tmp_606_jpm_str_ord s
              JOIN LATERAL (
         SELECT ex.exec_date_id,
                ex.exec_time,
@@ -434,15 +434,15 @@ begin
     get diagnostics l_row_cnt = row_count;
     raise notice 'l_row_cnt = %', l_row_cnt;
 
-    create index on tmp_606_jpm_str_status (order_id);
-    analyze tmp_606_jpm_str_status;
+    create index on trash.tmp_606_jpm_str_status (order_id);
+    analyze trash.tmp_606_jpm_str_status;
 
     select public.load_log(l_load_id, l_step_id, 'Street ord statuses insert into tmp', l_row_cnt, 'I')
     into l_step_id;
 
     --  parent  statuses  temp  table
-    drop table if exists tmp_606_jpm_par_status;
-    create temp table tmp_606_jpm_par_status
+    drop table if exists trash.tmp_606_jpm_par_status;
+    create table trash.tmp_606_jpm_par_status
         with (parallel_workers = 4)
 -- on commit drop
     as
@@ -450,16 +450,12 @@ begin
     select ex.exec_time,
            ex.order_id,
            ex.order_status
-
-    from tmp_606_jpm_par_ord s
-
+    from trash.tmp_606_jpm_par_ord s
              join lateral (
         select ex.exec_time,
                ex.order_id,
                ex.order_status
-
         from dwh.execution ex
-
         where ex.order_id = s.order_id
           and ex.exec_date_id = s.status_date_id
           and ex.exec_date_id between l_start_date_id and l_end_date_id
@@ -471,15 +467,15 @@ begin
     get diagnostics l_row_cnt = row_count;
     raise notice 'l_row_cnt = %', l_row_cnt;
 
-    analyze  tmp_606_jpm_par_status;
+    analyze  trash.tmp_606_jpm_par_status;
 
     select public.load_log(l_load_id, l_step_id, 'Parent statuses insert into tmp', l_row_cnt, 'I')
     into l_step_id;
 
 
-    drop  table  if  exists  tmp_606_jpm_src;
+    drop table if exists trash.tmp_606_jpm_src;
 
-    create temp table tmp_606_jpm_src
+    create table trash.tmp_606_jpm_src
         with (parallel_workers = 4)
 -- on commit drop
     as
@@ -596,8 +592,8 @@ begin
            so.opt_exec_broker_id,
            so.fx_ex_destination,
            so.target_location_id
-    from tmp_606_jpm_str_ord so
-             left join tmp_606_jpm_str_status ss
+    from trash.tmp_606_jpm_str_ord so
+             left join trash.tmp_606_jpm_str_status ss
                        on so.order_id = ss.order_id
              left join dwh.d_exchange e
                        on so.exchange_id = e.exchange_id
@@ -620,7 +616,7 @@ begin
     get diagnostics l_row_cnt = row_count;
     raise notice 'l_row_cnt = %', l_row_cnt;
 
-    insert into tmp_606_jpm_src
+    insert into trash.tmp_606_jpm_src
     select to_char(to_date(po.status_date_id::varchar, 'YYYYMMDD'), 'DD/MM/YYYY')::varchar as trade_date
          , to_char(to_date(po.create_date_id::varchar, 'YYYYMMDD'), 'DD/MM/YYYY')::varchar as order_creation_date
          , to_char(po.create_time, 'HH24:MI:SS.MS')::varchar                               as order_creation_time
@@ -674,8 +670,8 @@ begin
          , po.opt_exec_broker_id
          , po.fx_ex_destination
          , po.target_location_id
-    from tmp_606_jpm_par_ord po
-             left join tmp_606_jpm_par_status ps
+    from trash.tmp_606_jpm_par_ord po
+             left join trash.tmp_606_jpm_par_status ps
                        ON po.order_id = ps.order_id
              left join dwh.d_exchange e
                        ON po.exchange_id = e.exchange_id and e.is_active = true
@@ -684,13 +680,13 @@ begin
     get diagnostics l_row_cnt_ = row_count;
     raise notice 'l_row_cnt = %', l_row_cnt_;
 
-    analyze  tmp_606_jpm_src;
+    analyze  trash.tmp_606_jpm_src;
 
     select public.load_log(l_load_id, l_step_id, 'Inserted  into  tmp_606_jpm_src  ', l_row_cnt + l_row_cnt_, 'I')
     into l_step_id;
 
-    drop table if exists t_result;
-    create temp table t_result as
+    drop table if exists trash.t_result;
+    create table trash.t_result as
     select src.trade_date
          , src.order_creation_date
          , src.order_creation_time
@@ -875,7 +871,7 @@ begin
                     then '352'
                 else eb.opt_exec_broker
         end)                                                                    as exec_broker
-    from tmp_606_jpm_src src
+    from trash.tmp_606_jpm_src src
              left join
          (select ed.ex_destination_code
                , ed.instrument_type_id
@@ -919,12 +915,12 @@ begin
  get diagnostics l_row_cnt = row_count;
     raise notice 'l_row_cnt = %', l_row_cnt;
 
-    analyze  t_result;
+    analyze trash.t_result;
 
     select public.load_log(l_load_id, l_step_id, 't_result prepared ', l_row_cnt, 'I')
     into l_step_id;
 
-    create index on t_result (trade_date, order_creation_date, parent_order_id, order_creation_time, order_id, action_time, action_id);
+    create index on trash.t_result (trade_date, order_creation_date, parent_order_id, order_creation_time, order_id, action_time, action_id);
 
     select public.load_log(l_load_id, l_step_id, 'Index on t_result created', l_row_cnt, 'I')
     into l_step_id;
@@ -988,7 +984,7 @@ begin
                                    s.exec_broker::varchar --  as  "Exec  Broker"
                                    ], ',', '')
                    as roe
-        from t_result s
+        from trash.t_result s
         order by s.trade_date, s.order_creation_date, s.parent_order_id, s.order_creation_time,
                  s.order_id, s.action_time, s.action_id;
 
