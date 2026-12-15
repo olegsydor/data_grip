@@ -156,35 +156,82 @@ begin
     into l_step_id;
 
     --  street  FYC  temp  table
-    drop table if exists tmp_606_jpm_fyc_both_ord;
-    create temp table tmp_606_jpm_fyc_both_ord
-        with (parallel_workers = 4)
---                                                ON COMMIT drop
-    as
-    select f.order_id
-         , f.status_date_id
-         , f.instrument_type_id
-         , f.is_parent
-         , f.parent_order_id
-         , ac.trading_firm_id
-         , to_char(f.routed_time, 'YYYYMMDD')::integer as order_routed_date_id
-    from tmp_606_jpm_accounts ac
-             join lateral
-        (
-        select f.order_id
-             , f.status_date_id
-             , f.instrument_type_id
-             , case when f.parent_order_id is null then 1 else 0 end as is_parent
-             , f.parent_order_id
-             , f.routed_time
-        from data_marts.f_yield_capture f
-        where f.account_id = ac.account_id
-          and f.status_date_id between l_start_date_id and l_end_date_id
-        ) f on true
-    where true;
+   DROP TABLE IF EXISTS tmp_606_fyc_base;
+
+CREATE TEMP TABLE tmp_606_fyc_base AS
+SELECT f.order_id,
+       f.status_date_id,
+       f.instrument_type_id,
+       CASE
+           WHEN f.parent_order_id IS NULL THEN 1
+           ELSE 0
+       END AS is_parent,
+       f.parent_order_id,
+       ac.trading_firm_id
+FROM tmp_606_jpm_accounts ac
+JOIN data_marts.f_yield_capture f
+    ON f.account_id = ac.account_id
+WHERE f.status_date_id BETWEEN l_start_date_id
+                           AND l_end_date_id;
+get diagnostics l_row_cnt = row_count;
+    select public.load_log(l_load_id, l_step_id, 'tmp_606_fyc_base', l_row_cnt, 'I')
+    into l_step_id;
+ANALYZE tmp_606_fyc_base;
+
+
+DROP TABLE IF EXISTS tmp_606_fyc_parent_routed;
+
+CREATE TEMP TABLE tmp_606_fyc_parent_routed AS
+SELECT b.order_id,
+       b.status_date_id,
+       to_char(f.routed_time, 'YYYYMMDD')::integer
+           AS order_routed_date_id
+FROM (
+    SELECT DISTINCT order_id,
+                    status_date_id
+    FROM tmp_606_fyc_base
+    WHERE is_parent = 1
+    ORDER BY status_date_id, order_id
+    OFFSET 0
+) b
+JOIN LATERAL (
+    SELECT f.routed_time
+    FROM data_marts.f_yield_capture f
+    WHERE f.order_id = b.order_id
+      AND f.status_date_id = b.status_date_id
+      AND f.status_date_id BETWEEN l_start_date_id
+                               AND l_end_date_id
+    OFFSET 0
+) f ON TRUE;
+get diagnostics l_row_cnt = row_count;
+    select public.load_log(l_load_id, l_step_id, 'tmp_606_fyc_parent_routed', l_row_cnt, 'I')
+    into l_step_id;
+ANALYZE tmp_606_fyc_parent_routed;
+
+
+DROP TABLE IF EXISTS tmp_606_jpm_fyc_both_ord;
+
+CREATE TEMP TABLE tmp_606_jpm_fyc_both_ord AS
+SELECT b.order_id,
+       b.status_date_id,
+       b.instrument_type_id,
+       b.is_parent,
+       b.parent_order_id,
+       b.trading_firm_id,
+       r.order_routed_date_id
+FROM tmp_606_fyc_base b
+LEFT JOIN tmp_606_fyc_parent_routed r
+    ON r.order_id = b.order_id
+   AND r.status_date_id = b.status_date_id
+   AND b.is_parent = 1;
 
     get diagnostics l_row_cnt = row_count;
     raise notice 'l_row_cnt = %', l_row_cnt;
+
+ANALYZE tmp_606_jpm_fyc_both_ord;
+
+DROP TABLE tmp_606_fyc_parent_routed;
+DROP TABLE tmp_606_fyc_base;
 
     analyze tmp_606_jpm_fyc_both_ord;
 
@@ -614,7 +661,15 @@ INTO l_step_id;
            tr.trade_record_id,
            tr.cmta                                    AS ftr_cmta,
            tr.exec_broker                             AS ftr_exec_broker
-    from tmp_606_jpm_str_ord s
+    FROM (
+    SELECT order_id,
+           status_date_id,
+           parent_order_id,
+           client_order_id
+    FROM tmp_606_jpm_str_ord
+    ORDER BY status_date_id, order_id
+    OFFSET 0
+) s
              JOIN LATERAL (
         SELECT ex.exec_date_id,
                ex.exec_time,
@@ -3462,3 +3517,605 @@ LEFT JOIN tmp_606_fix_mapping fx
 JOIN tmp_606_parent_mapping po
     ON po.parent_order_id = b.lookup_parent_order_id
    AND po.create_date_id = b.create_date_id;
+
+
+
+SELECT c.relname,
+       c.reltuples::bigint AS estimated_rows,
+       c.relpages AS heap_pages,
+       pg_size_pretty(
+           pg_relation_size(c.oid)
+       ) AS heap_size,
+       pg_size_pretty(
+           pg_indexes_size(c.oid)
+       ) AS indexes_size,
+       pg_size_pretty(
+           pg_total_relation_size(c.oid)
+       ) AS total_size
+FROM pg_class c
+JOIN pg_namespace n
+    ON n.oid = c.relnamespace
+WHERE n.nspname = 'fc_partitions'
+  AND c.relname ~ '^fix_message_json_202611[0-9]{2}$'
+  AND c.relkind = 'r'
+ORDER BY c.relname;
+
+SELECT c.relname,
+       c.reltuples::bigint AS estimated_rows,
+       pg_get_expr(
+           c.relpartbound,
+           c.oid
+       ) AS partition_bound,
+       pg_size_pretty(
+           pg_relation_size(c.oid)
+       ) AS heap_size
+FROM pg_class c
+JOIN pg_inherits i
+    ON i.inhrelid = c.oid
+WHERE i.inhparent =
+      'data_marts.f_yield_capture'::regclass
+  AND c.relname ~ '^f_yield_capture_2026(1030|11[0-9]{2})$'
+ORDER BY c.relname;
+
+
+SELECT schemaname,
+       tablename,
+       indexname,
+       indexdef
+FROM pg_indexes
+WHERE tablename = 'f_yield_capture_20261105'
+ORDER BY indexname;
+
+
+SELECT schemaname,
+       tablename,
+       attname,
+       n_distinct,
+       correlation
+FROM pg_stats
+WHERE tablename IN (
+    'f_yield_capture_20261105',
+    'execution_20261105'
+)
+AND attname IN (
+    'account_id',
+    'order_id',
+    'status_date_id',
+    'exec_date_id'
+)
+ORDER BY tablename, attname;
+
+
+SELECT c.relname,
+       c.relpages,
+       c.relallvisible,
+       round(
+           100.0 * c.relallvisible
+           / nullif(c.relpages, 0),
+           2
+       ) AS all_visible_pct
+FROM pg_class c
+JOIN pg_namespace n
+    ON n.oid = c.relnamespace
+WHERE n.nspname = 'dm_partitions'
+  AND c.relname ~ '^f_yield_capture_2026(1030|11[0-9]{2})$'
+  AND c.relkind = 'r'
+ORDER BY c.relname;
+
+
+DROP TABLE IF EXISTS tmp_606_jpm_fyc_both_ord_v2;
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+CREATE TEMP TABLE tmp_606_jpm_fyc_both_ord_v2 AS
+
+-- Street orders: candidate for Index Only Scan
+SELECT f.order_id,
+       f.status_date_id,
+       f.instrument_type_id,
+       0 AS is_parent,
+       f.parent_order_id,
+       ac.trading_firm_id,
+       NULL::integer AS order_routed_date_id
+FROM tmp_606_jpm_accounts ac
+JOIN data_marts.f_yield_capture f
+    ON f.account_id = ac.account_id
+WHERE f.status_date_id BETWEEN 20261101 AND 20261130
+  AND f.parent_order_id IS NOT NULL
+
+UNION ALL
+
+-- Parent orders: routed_time is required
+SELECT f.order_id,
+       f.status_date_id,
+       f.instrument_type_id,
+       1 AS is_parent,
+       f.parent_order_id,
+       ac.trading_firm_id,
+       to_char(f.routed_time, 'YYYYMMDD')::integer
+           AS order_routed_date_id
+FROM tmp_606_jpm_accounts ac
+JOIN data_marts.f_yield_capture f
+    ON f.account_id = ac.account_id
+WHERE f.status_date_id BETWEEN 20261101 AND 20261130
+  AND f.parent_order_id IS NULL;
+
+
+DROP TABLE IF EXISTS tmp_606_fix_test_keys;
+
+CREATE TEMP TABLE tmp_606_fix_test_keys AS
+SELECT DISTINCT fix_message_id
+FROM tmp_606_jpm_str_ord
+WHERE create_date_id = 20261105
+  AND fix_message_id IS NOT NULL
+ORDER BY fix_message_id
+LIMIT 100000;
+
+ANALYZE tmp_606_fix_test_keys;
+
+
+DROP TABLE IF EXISTS tmp_606_fix_test_batches;
+
+CREATE TEMP TABLE tmp_606_fix_test_batches AS
+SELECT batch_id,
+       array_agg(
+           fix_message_id ORDER BY fix_message_id
+       ) AS fix_ids
+FROM (
+    SELECT fix_message_id,
+           (row_number() OVER (
+               ORDER BY fix_message_id
+           ) - 1) / 10000 AS batch_id
+    FROM tmp_606_fix_test_keys
+) k
+GROUP BY batch_id;
+
+ANALYZE tmp_606_fix_test_batches;
+
+EXPLAIN
+SELECT fx.fix_message_id,
+       fx.so_cmta,
+       fx.so_ex_dest,
+       fx.so_target_location_id
+FROM tmp_606_fix_test_batches b
+CROSS JOIN LATERAL (
+    SELECT j.fix_message_id,
+           j.fix_message ->> '439' AS so_cmta,
+           j.fix_message ->> '100' AS so_ex_dest,
+           j.fix_message ->> '143' AS so_target_location_id
+    FROM fc_partitions.fix_message_json_20261105 j
+    WHERE j.fix_message_id = ANY(b.fix_ids)
+      AND j.date_id = 20261105
+    OFFSET 0
+) fx;
+
+
+SELECT schemaname,
+       tablename,
+       attname,
+       n_distinct,
+       correlation
+FROM pg_stats
+WHERE tablename IN (
+    'f_yield_capture_20261105',
+    'execution_20261105'
+)
+AND attname IN (
+    'account_id',
+    'order_id',
+    'status_date_id',
+    'exec_date_id'
+)
+ORDER BY tablename, attname;
+
+
+DROP TABLE IF EXISTS tmp_606_fyc_base;
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+CREATE TEMP TABLE tmp_606_fyc_base AS
+SELECT f.order_id,
+       f.status_date_id,
+       f.instrument_type_id,
+       CASE
+           WHEN f.parent_order_id IS NULL THEN 1
+           ELSE 0
+       END AS is_parent,
+       f.parent_order_id,
+       ac.trading_firm_id
+FROM tmp_606_jpm_accounts ac
+JOIN data_marts.f_yield_capture f
+    ON f.account_id = ac.account_id
+WHERE f.status_date_id BETWEEN 20261101
+                           AND 20261130;
+
+ANALYZE tmp_606_fyc_base;
+
+
+DROP TABLE IF EXISTS tmp_606_fyc_parent_routed;
+
+EXPLAIN
+CREATE TEMP TABLE tmp_606_fyc_parent_routed AS
+SELECT b.order_id,
+       b.status_date_id,
+       to_char(f.routed_time, 'YYYYMMDD')::integer
+           AS order_routed_date_id
+FROM (
+    SELECT DISTINCT order_id,
+                    status_date_id
+    FROM tmp_606_fyc_base
+    WHERE is_parent = 1
+    ORDER BY status_date_id, order_id
+    OFFSET 0
+) b
+JOIN LATERAL (
+    SELECT f.routed_time
+    FROM data_marts.f_yield_capture f
+    WHERE f.order_id = b.order_id
+      AND f.status_date_id = b.status_date_id
+      AND f.status_date_id BETWEEN 20261101
+                               AND 20261130
+    OFFSET 0
+) f ON TRUE;
+
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+SELECT j.fix_message_id,
+       j.fix_message ->> '439' AS so_cmta,
+       j.fix_message ->> '100' AS so_ex_dest,
+       j.fix_message ->> '143' AS so_target_location_id
+FROM (
+    SELECT fix_message_id
+    FROM tmp_606_fix_test_keys
+    ORDER BY fix_message_id
+    OFFSET 0
+) k
+JOIN LATERAL (
+    SELECT j.fix_message_id,
+           j.fix_message
+    FROM fc_partitions.fix_message_json_20261105 j
+    WHERE j.fix_message_id = k.fix_message_id
+      AND j.date_id = 20261105
+    LIMIT 1
+) j ON TRUE;
+
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+SELECT fx.fix_message_id,
+       fx.so_cmta,
+       fx.so_ex_dest,
+       fx.so_target_location_id
+FROM tmp_606_fix_test_batches b
+CROSS JOIN LATERAL (
+    SELECT j.fix_message_id,
+           j.fix_message ->> '439' AS so_cmta,
+           j.fix_message ->> '100' AS so_ex_dest,
+           j.fix_message ->> '143' AS so_target_location_id
+    FROM fc_partitions.fix_message_json_20261105 j
+    WHERE j.fix_message_id = ANY(b.fix_ids)
+      AND j.date_id = 20261105
+    OFFSET 0
+) fx;
+
+
+BEGIN;
+
+SET LOCAL enable_indexscan = off;
+SET LOCAL enable_indexonlyscan = off;
+SET LOCAL enable_bitmapscan = on;
+SET LOCAL enable_seqscan = off;
+
+EXPLAIN
+SELECT fx.fix_message_id,
+       fx.so_cmta,
+       fx.so_ex_dest,
+       fx.so_target_location_id
+FROM tmp_606_fix_test_batches b
+CROSS JOIN LATERAL (
+    SELECT j.fix_message_id,
+           j.fix_message ->> '439' AS so_cmta,
+           j.fix_message ->> '100' AS so_ex_dest,
+           j.fix_message ->> '143' AS so_target_location_id
+    FROM fc_partitions.fix_message_json_20261105 j
+    WHERE j.fix_message_id = ANY(b.fix_ids)
+      AND j.date_id = 20261105
+    OFFSET 0
+) fx;
+
+ROLLBACK;
+
+
+SELECT schemaname,
+       tablename,
+       correlation
+FROM pg_stats
+WHERE schemaname = 'partitions'
+  AND tablename ~ '^execution_202611[0-9]{2}$'
+  AND attname = 'order_id'
+ORDER BY tablename;
+
+
+DROP TABLE IF EXISTS tmp_606_fyc_parent_routed;
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+CREATE TEMP TABLE tmp_606_fyc_parent_routed AS
+SELECT b.order_id,
+       b.status_date_id,
+       to_char(f.routed_time, 'YYYYMMDD')::integer
+           AS order_routed_date_id
+FROM (
+    SELECT DISTINCT order_id,
+                    status_date_id
+    FROM tmp_606_fyc_base
+    WHERE is_parent = 1
+    ORDER BY status_date_id, order_id
+    OFFSET 0
+) b
+JOIN LATERAL (
+    SELECT f.routed_time
+    FROM data_marts.f_yield_capture f
+    WHERE f.order_id = b.order_id
+      AND f.status_date_id = b.status_date_id
+      AND f.status_date_id BETWEEN 20261101
+                               AND 20261130
+    OFFSET 0
+) f ON TRUE;
+
+
+BEGIN;
+
+SET LOCAL enable_indexscan = off;
+SET LOCAL enable_indexonlyscan = off;
+SET LOCAL enable_bitmapscan = on;
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+SELECT fx.fix_message_id,
+       fx.so_cmta,
+       fx.so_ex_dest,
+       fx.so_target_location_id
+FROM tmp_606_fix_test_batches b
+CROSS JOIN LATERAL (
+    SELECT j.fix_message_id,
+           j.fix_message ->> '439' AS so_cmta,
+           j.fix_message ->> '100' AS so_ex_dest,
+           j.fix_message ->> '143' AS so_target_location_id
+    FROM fc_partitions.fix_message_json_20261105 j
+    WHERE j.fix_message_id = ANY(b.fix_ids)
+      AND j.date_id = 20261105
+    OFFSET 0
+) fx;
+
+ROLLBACK;
+
+
+drop table if exists tmp_606_jpm_str_status_v2;
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+    create temp table tmp_606_jpm_str_status_v2
+        with (parallel_workers = 4)
+-- on commit drop
+    as
+    select ex.exec_date_id,
+           ex.exec_time,
+           ex.order_id,
+           ex.exec_id,
+           COALESCE(tr.exch_exec_id, ex.exch_exec_id) AS exch_exec_id,
+           ex.exec_broker,
+           ex.contra_broker,
+           ex.exec_type,
+           ex.order_status,
+           ex.last_qty,
+           ex.last_px,
+           ex.leaves_qty,
+           ex.cum_qty,
+           COALESCE(tr.is_busted, ex.is_busted)       AS is_busted,
+           ex.bust_qty,
+           ex.last_mkt,
+           ex.exchange_id,
+           e.mic_code::varchar                        AS mic_code,
+           ex.secondary_order_id,
+           ex.secondary_exch_exec_id,
+           ex.account_id,
+           ex.fix_message_id,
+           ex.auction_id,
+           ex.match_qty,
+           ex.match_px,
+           ex.internal_component_type,
+           os.order_status_description,
+           et.exec_type_description,
+           CASE
+               WHEN ex.order_status = '1' THEN 'L'
+               WHEN ex.order_status = '2' THEN 'F'
+               WHEN ex.exec_type IN ('F', 'G') THEN 'F'
+               WHEN ex.order_status = '4' THEN 'C'
+               WHEN ex.order_status = '5' THEN 'C'
+               WHEN ex.order_status = '8' THEN 'Rj'
+               END                                    AS ord_status,
+           ex.trade_liquidity_indicator,
+           -- economics
+           tr.payment_for_order_flow_received,
+           tr.payment_for_profit_sharing_received,
+           tr.rebate_received_for_order_execution,
+           tr.fee_paid_for_order_execution,
+           tr.net_fee_rebate,
+           tr.net_amount_paid_received,
+           tr.net_rate_per_share,
+           -- for trades filter
+           tr.trade_record_id,
+           tr.cmta                                    AS ftr_cmta,
+           tr.exec_broker                             AS ftr_exec_broker
+        FROM (
+            SELECT order_id,
+                   status_date_id,
+                   parent_order_id,
+                   client_order_id
+            FROM tmp_606_jpm_str_ord
+            ORDER BY status_date_id, order_id
+            OFFSET 0
+        ) s
+        JOIN LATERAL (
+        SELECT ex.exec_date_id,
+               ex.exec_time,
+               ex.order_id,
+               ex.exec_id,
+               ex.exch_exec_id,
+               ex.exec_broker,
+               ex.contra_broker,
+               ex.exec_type,
+               ex.order_status,
+               ex.last_qty,
+               ex.last_px,
+               ex.leaves_qty,
+               ex.cum_qty,
+               ex.is_busted,
+               ex.bust_qty,
+               ex.last_mkt,
+               ex.exchange_id,
+               ex.secondary_order_id,
+               ex.secondary_exch_exec_id,
+               ex.account_id,
+               ex.fix_message_id,
+               ex.auction_id,
+               ex.match_qty,
+               ex.match_px,
+               ex.internal_component_type,
+               ex.trade_liquidity_indicator
+        FROM dwh.execution ex
+        WHERE ex.order_id = s.order_id
+          AND ex.exec_date_id = s.status_date_id
+          AND ex.exec_date_id BETWEEN :l_start_date_id
+            AND :l_end_date_id
+          and (
+            ex.order_status in ('1', '2', '4', '5', '8')
+                or ex.exec_type in ('F', 'G')
+            )
+          and ex.exec_type <> 'y'
+          and ex.is_parent_level = false
+        offset 0
+        ) ex on true
+             left join lateral (
+        select min(tr.is_busted)                           as is_busted,
+               max(tr.cmta)                                as cmta,
+               max(tr.exec_broker)                         as exec_broker,
+               max(tr.exch_exec_id)                        as exch_exec_id,
+               max(tr.trade_record_id)                     as trade_record_id,
+
+               sum(ec.payment_for_order_flow_received)     as payment_for_order_flow_received,
+
+               sum(ec.payment_for_profit_sharing_received) as payment_for_profit_sharing_received,
+
+               sum(ec.rebate_received_for_order_execution) as rebate_received_for_order_execution,
+
+               sum(ec.fee_paid_for_order_execution)        as fee_paid_for_order_execution,
+
+               sum(ec.net_fee_rebate)                      as net_fee_rebate,
+
+               sum(ec.net_amount_paid_received)            as net_amount_paid_received,
+
+               avg(ec.net_rate_per_share)                  as net_rate_per_share
+        from dwh.flat_trade_record tr
+                 left join eod_reports.ihs_markit_606_economic_fields ec
+                           on ec.trade_record_id = tr.trade_record_id
+                               and ec.date_id = tr.date_id
+                               and ec.date_id between :l_start_date_id
+                                  and :l_end_date_id
+        where ex.exec_type IN ('F', 'G')
+          and tr.date_id between :l_start_date_id
+            and :l_end_date_id
+          and tr.date_id = ex.exec_date_id
+          and tr.order_id = s.parent_order_id
+          and tr.secondary_order_id = s.client_order_id
+          and tr.secondary_exch_exec_id = ex.exch_exec_id
+          and tr.is_busted = 'N'
+        ) tr on true
+             left join dwh.d_exec_type et
+                       on ex.exec_type = et.exec_type
+             left join dwh.d_exchange e
+                       on ex.exchange_id = e.exchange_id
+                           and e.is_active = true
+             left join dwh.d_order_status os
+                       on ex.order_status::varchar = os.order_status;
+
+
+ANALYZE tmp_606_fyc_parent_routed;
+
+DROP TABLE IF EXISTS tmp_606_jpm_fyc_both_ord_v3;
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+CREATE TEMP TABLE tmp_606_jpm_fyc_both_ord_v3 AS
+SELECT b.order_id,
+       b.status_date_id,
+       b.instrument_type_id,
+       b.is_parent,
+       b.parent_order_id,
+       b.trading_firm_id,
+       r.order_routed_date_id
+FROM tmp_606_fyc_base b
+LEFT JOIN tmp_606_fyc_parent_routed r
+    ON r.order_id = b.order_id
+   AND r.status_date_id = b.status_date_id
+   AND b.is_parent = 1;
+
+ANALYZE tmp_606_jpm_fyc_both_ord_v3;
+
+
+SELECT count(*) AS cnt_total,
+
+       count(*) FILTER (
+           WHERE old.order_id IS NULL
+       ) AS cnt_only_new,
+
+       count(*) FILTER (
+           WHERE new.order_id IS NULL
+       ) AS cnt_only_old,
+
+       count(*) FILTER (
+           WHERE old.order_id IS NOT NULL
+             AND new.order_id IS NOT NULL
+             AND (
+                 ROW(
+                     old.instrument_type_id,
+                     old.is_parent,
+                     old.parent_order_id,
+                     old.trading_firm_id
+                 )
+                 IS DISTINCT FROM
+                 ROW(
+                     new.instrument_type_id,
+                     new.is_parent,
+                     new.parent_order_id,
+                     new.trading_firm_id
+                 )
+                 OR (
+                     old.is_parent = 1
+                     AND old.order_routed_date_id
+                         IS DISTINCT FROM
+                         new.order_routed_date_id
+                 )
+             )
+       ) AS cnt_different
+
+FROM tmp_606_jpm_fyc_both_ord old
+
+FULL JOIN tmp_606_jpm_fyc_both_ord_v3 new
+    ON old.order_id = new.order_id
+   AND old.status_date_id = new.status_date_id;
+
+SELECT count(*) AS cnt_total,
+
+       count(*) FILTER (
+           WHERE old.exec_id IS NULL
+       ) AS cnt_only_new,
+
+       count(*) FILTER (
+           WHERE new.exec_id IS NULL
+       ) AS cnt_only_old,
+
+       count(*) FILTER (
+           WHERE old.exec_id IS NOT NULL
+             AND new.exec_id IS NOT NULL
+             AND old.* IS DISTINCT FROM new.*
+       ) AS cnt_different
+
+FROM tmp_606_jpm_str_status old
+
+FULL JOIN tmp_606_jpm_str_status_v2 new
+    ON old.exec_id = new.exec_id
+   AND old.exec_date_id = new.exec_date_id;
