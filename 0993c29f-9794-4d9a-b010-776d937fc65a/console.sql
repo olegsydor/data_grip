@@ -56,6 +56,7 @@ declare
     l_gtc_start_date_id integer;
     l_load_id           integer;
     l_step_id           integer;
+    l_step_started_at   timestamptz;
 
 begin
 
@@ -190,86 +191,284 @@ begin
     select public.load_log(l_load_id, l_step_id, 'Both FYC orders insert into tmp', l_row_cnt, 'I')
     into l_step_id;
 
-    drop table if exists tmp_606_jpm_str_ord;
-    create temp table tmp_606_jpm_str_ord
-        with (parallel_workers = 4)
-    as
-    select f.status_date_id,
-           f.trading_firm_id,
-           so.create_date_id,
-           so.create_time,
-           po.client_order_id       AS parent_client_order_id,
-           so.client_order_id,
-           so.parent_order_id,
-           so.order_id,
-           so.side,
-           so.order_qty,
-           so.exec_instruction,
-           so.price,
-           so.stop_price,
-           so.ex_destination,
-           so.exchange_id,
-           so.multileg_reporting_type,
-           so.order_type_id,
-           so.fix_message_id,
-           so.instrument_id,
-           f.instrument_type_id,
-           so.sub_strategy_id,
-           so.sub_strategy_desc,
-           so.strtg_decision_reason_code,
-           so.open_close,
-           so.time_in_force_id,
-           so.account_id,
-           so.client_id_text,
-           fx.so_cmta               AS cmta,
-           so.opt_exec_broker_id,
-           fx.so_ex_dest            AS fx_ex_destination,
-           fx.so_target_location_id AS target_location_id
-    from tmp_606_jpm_fyc_both_ord f
-             join dwh.client_order so
-                  on so.order_id = f.order_id
-                      and so.parent_order_id is not null
-                      and so.create_date_id between l_start_date_id
-                         and l_end_date_id
-                      and so.trans_type <> 'F'
-                      and so.multileg_reporting_type in ('1', '2')
+-- ============================================================
+-- AU1: Street orders base
+-- ============================================================
 
-             join lateral (
-                            (select po.client_order_id
-                             from dwh.client_order po
-                             where po.order_id = f.parent_order_id
-                               and po.create_date_id between l_start_date_id and l_end_date_id
-                               and po.create_date_id <= so.create_date_id
-                             limit 1)
-                            union all
-                            (select po.client_order_id
-                             from dwh.client_order po
-                             where po.order_id = f.parent_order_id
-                               and po.create_date_id >= l_gtc_start_date_id
-                               and po.create_date_id < l_start_date_id
-                             limit 1)
-                            limit 1
-                            ) po on true
-             left join lateral (
-        select j.fix_message ->> '439' AS so_cmta,
-               j.fix_message ->> '100' AS so_ex_dest,
-               j.fix_message ->> '143' AS so_target_location_id
-        from fix_capture.fix_message_json j
-        where j.fix_message_id = so.fix_message_id
-          and j.date_id = so.create_date_id
-          and j.date_id between l_start_date_id
-            and l_end_date_id
-        limit 1
-        ) fx on true
-    where f.is_parent = 0;
+l_step_started_at := clock_timestamp();
 
-    get diagnostics l_row_cnt = row_count;
-    raise notice 'l_row_cnt = %', l_row_cnt;
+DROP TABLE IF EXISTS tmp_606_jpm_str_ord_base;
 
-    analyze tmp_606_jpm_str_ord;
+CREATE TEMP TABLE tmp_606_jpm_str_ord_base AS
+SELECT f.status_date_id,
+       f.trading_firm_id,
+       f.parent_order_id AS lookup_parent_order_id,
+       so.create_date_id,
+       so.create_time,
+       so.client_order_id,
+       so.parent_order_id,
+       so.order_id,
+       so.side,
+       so.order_qty,
+       so.exec_instruction,
+       so.price,
+       so.stop_price,
+       so.ex_destination,
+       so.exchange_id,
+       so.multileg_reporting_type,
+       so.order_type_id,
+       so.fix_message_id,
+       so.instrument_id,
+       f.instrument_type_id,
+       so.sub_strategy_id,
+       so.sub_strategy_desc,
+       so.strtg_decision_reason_code,
+       so.open_close,
+       so.time_in_force_id,
+       so.account_id,
+       so.client_id_text,
+       so.opt_exec_broker_id
+FROM tmp_606_jpm_fyc_both_ord f
+JOIN dwh.client_order so
+    ON so.order_id = f.order_id
+   AND so.parent_order_id IS NOT NULL
+   AND so.create_date_id BETWEEN l_start_date_id
+                             AND l_end_date_id
+   AND so.trans_type <> 'F'
+   AND so.multileg_reporting_type IN ('1', '2')
+WHERE f.is_parent = 0;
 
-    select public.load_log(l_load_id, l_step_id, 'Street orders insert into tmp', l_row_cnt, 'I')
-    into l_step_id;
+GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
+
+ANALYZE tmp_606_jpm_str_ord_base;
+
+RAISE NOTICE 'AU1: Street orders base: % rows, duration: %',
+    l_row_cnt,
+    clock_timestamp() - l_step_started_at;
+
+
+-- ============================================================
+-- AU2.1: Distinct parent keys
+-- ============================================================
+
+l_step_started_at := clock_timestamp();
+
+DROP TABLE IF EXISTS tmp_606_parent_keys;
+
+CREATE TEMP TABLE tmp_606_parent_keys AS
+SELECT DISTINCT
+       lookup_parent_order_id AS parent_order_id,
+       create_date_id
+FROM tmp_606_jpm_str_ord_base;
+
+GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
+
+ANALYZE tmp_606_parent_keys;
+
+RAISE NOTICE 'AU2.1: Parent keys: % rows, duration: %',
+    l_row_cnt,
+    clock_timestamp() - l_step_started_at;
+
+
+-- ============================================================
+-- AU2.2: Parent order mapping
+-- ============================================================
+
+l_step_started_at := clock_timestamp();
+
+DROP TABLE IF EXISTS tmp_606_parent_mapping;
+
+CREATE TEMP TABLE tmp_606_parent_mapping AS
+SELECT k.parent_order_id,
+       k.create_date_id,
+       po.client_order_id AS parent_client_order_id
+FROM tmp_606_parent_keys k
+JOIN LATERAL (
+    (
+        SELECT po.client_order_id
+        FROM dwh.client_order po
+        WHERE po.order_id = k.parent_order_id
+          AND po.create_date_id BETWEEN l_start_date_id
+                                    AND l_end_date_id
+          AND po.create_date_id <= k.create_date_id
+        LIMIT 1
+    )
+
+    UNION ALL
+
+    (
+        SELECT po.client_order_id
+        FROM dwh.client_order po
+        WHERE po.order_id = k.parent_order_id
+          AND po.create_date_id >= l_gtc_start_date_id
+          AND po.create_date_id < l_start_date_id
+        LIMIT 1
+    )
+
+    LIMIT 1
+) po ON TRUE;
+
+GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
+
+ANALYZE tmp_606_parent_mapping;
+
+DROP TABLE tmp_606_parent_keys;
+
+RAISE NOTICE 'AU2.2: Parent mapping: % rows, duration: %',
+    l_row_cnt,
+    clock_timestamp() - l_step_started_at;
+
+
+-- ============================================================
+-- AU3.1: Distinct FIX message keys
+-- ============================================================
+
+l_step_started_at := clock_timestamp();
+
+DROP TABLE IF EXISTS tmp_606_fix_keys;
+
+CREATE TEMP TABLE tmp_606_fix_keys AS
+SELECT DISTINCT
+       fix_message_id,
+       create_date_id
+FROM tmp_606_jpm_str_ord_base
+WHERE fix_message_id IS NOT NULL;
+
+GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
+
+ANALYZE tmp_606_fix_keys;
+
+RAISE NOTICE 'AU3.1: FIX keys: % rows, duration: %',
+    l_row_cnt,
+    clock_timestamp() - l_step_started_at;
+
+
+-- ============================================================
+-- AU3.3: FIX mapping with ordered index access
+-- ============================================================
+
+l_step_started_at := clock_timestamp();
+
+DROP TABLE IF EXISTS tmp_606_fix_mapping;
+
+CREATE TEMP TABLE tmp_606_fix_mapping AS
+SELECT k.fix_message_id,
+       k.create_date_id,
+       fx.so_cmta,
+       fx.so_ex_dest,
+       fx.so_target_location_id
+FROM (
+    SELECT fix_message_id,
+           create_date_id
+    FROM tmp_606_fix_keys
+    ORDER BY create_date_id, fix_message_id
+    OFFSET 0
+) k
+LEFT JOIN LATERAL (
+    SELECT j.fix_message ->> '439' AS so_cmta,
+           j.fix_message ->> '100' AS so_ex_dest,
+           j.fix_message ->> '143' AS so_target_location_id
+    FROM fix_capture.fix_message_json j
+    WHERE j.fix_message_id = k.fix_message_id
+      AND j.date_id = k.create_date_id
+      AND j.date_id BETWEEN l_start_date_id
+                        AND l_end_date_id
+    LIMIT 1
+) fx ON TRUE;
+
+GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
+
+ANALYZE tmp_606_fix_mapping;
+
+DROP TABLE tmp_606_fix_keys;
+
+RAISE NOTICE 'AU3.3: Sorted FIX mapping: % rows, duration: %',
+    l_row_cnt,
+    clock_timestamp() - l_step_started_at;
+
+
+-- ============================================================
+-- AU4: Final street orders assembly
+-- ============================================================
+
+l_step_started_at := clock_timestamp();
+
+DROP TABLE IF EXISTS tmp_606_jpm_str_ord;
+
+CREATE TEMP TABLE tmp_606_jpm_str_ord
+WITH (parallel_workers = 4)
+AS
+SELECT b.status_date_id,
+       b.trading_firm_id,
+       b.create_date_id,
+       b.create_time,
+       po.parent_client_order_id,
+       b.client_order_id,
+       b.parent_order_id,
+       b.order_id,
+       b.side,
+       b.order_qty,
+       b.exec_instruction,
+       b.price,
+       b.stop_price,
+       b.ex_destination,
+       b.exchange_id,
+       b.multileg_reporting_type,
+       b.order_type_id,
+       b.fix_message_id,
+       b.instrument_id,
+       b.instrument_type_id,
+       b.sub_strategy_id,
+       b.sub_strategy_desc,
+       b.strtg_decision_reason_code,
+       b.open_close,
+       b.time_in_force_id,
+       b.account_id,
+       b.client_id_text,
+       fx.so_cmta               AS cmta,
+       b.opt_exec_broker_id,
+       fx.so_ex_dest            AS fx_ex_destination,
+       fx.so_target_location_id AS target_location_id
+FROM tmp_606_jpm_str_ord_base b
+JOIN tmp_606_parent_mapping po
+    ON po.parent_order_id = b.lookup_parent_order_id
+   AND po.create_date_id = b.create_date_id
+LEFT JOIN tmp_606_fix_mapping fx
+    ON fx.fix_message_id = b.fix_message_id
+   AND fx.create_date_id = b.create_date_id;
+
+GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
+
+ANALYZE tmp_606_jpm_str_ord;
+
+
+-- ============================================================
+-- Cleanup intermediate tables
+-- ============================================================
+
+DROP TABLE tmp_606_jpm_str_ord_base;
+DROP TABLE tmp_606_parent_mapping;
+DROP TABLE tmp_606_fix_mapping;
+
+RAISE NOTICE 'AU4: Street orders assembled: % rows, duration: %',
+    l_row_cnt,
+    clock_timestamp() - l_step_started_at;
+
+
+-- ============================================================
+-- Original report logging
+-- ============================================================
+
+RAISE NOTICE 'l_row_cnt = %', l_row_cnt;
+
+SELECT public.load_log(
+    l_load_id,
+    l_step_id,
+    'Street orders insert into tmp',
+    l_row_cnt,
+    'I'
+)
+INTO l_step_id;
 
     --  parent  orders  temp  table
     drop table if exists tmp_606_jpm_par_ord;
@@ -2863,14 +3062,12 @@ FROM tmp_606_jpm_fyc_both_ord f
 JOIN dwh.client_order so
     ON so.order_id = f.order_id
    AND so.parent_order_id IS NOT NULL
-   AND so.create_date_id BETWEEN 20261101 AND 20261130
+   AND so.create_date_id BETWEEN l_start_date_id AND l_end_date_id
    AND so.trans_type <> 'F'
    AND so.multileg_reporting_type IN ('1', '2')
 WHERE f.is_parent = 0;
 
-
 ANALYZE tmp_606_jpm_str_ord_base;
-
 
 DROP TABLE IF EXISTS tmp_606_parent_keys;
 
@@ -2897,7 +3094,7 @@ JOIN LATERAL (
         SELECT po.client_order_id
         FROM dwh.client_order po
         WHERE po.order_id = k.parent_order_id
-          AND po.create_date_id BETWEEN 20261101 AND 20261130
+          AND po.create_date_id BETWEEN l_start_date_id and l_end_date_id
           AND po.create_date_id <= k.create_date_id
         LIMIT 1
     )
@@ -2908,8 +3105,8 @@ JOIN LATERAL (
         SELECT po.client_order_id
         FROM dwh.client_order po
         WHERE po.order_id = k.parent_order_id
-          AND po.create_date_id >= 20251101
-          AND po.create_date_id < 20261101
+          AND po.create_date_id >= l_gtc_start_date_id
+          AND po.create_date_id < l_start_date_id
         LIMIT 1
     )
 
@@ -2947,8 +3144,322 @@ LEFT JOIN LATERAL (
     FROM fix_capture.fix_message_json j
     WHERE j.fix_message_id = k.fix_message_id
       AND j.date_id = k.create_date_id
-      AND j.date_id BETWEEN 20261101 AND 20261130
+      AND j.date_id BETWEEN l_start_date_id and l_end_date_id
     LIMIT 1
 ) fx ON TRUE;
 
+SELECT schemaname,
+       tablename,
+       attname,
+       correlation
+FROM pg_stats
+WHERE schemaname = 'fc_partitions'
+  AND tablename LIKE 'fix_message_json_202611%'
+  AND attname = 'fix_message_id'
+ORDER BY tablename;
+
+
+DROP TABLE IF EXISTS tmp_606_fix_mapping;
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+CREATE TEMP TABLE tmp_606_fix_mapping AS
+SELECT k.fix_message_id,
+       k.create_date_id,
+       fx.so_cmta,
+       fx.so_ex_dest,
+       fx.so_target_location_id
+FROM (
+    SELECT fix_message_id,
+           create_date_id
+    FROM tmp_606_fix_keys
+    ORDER BY create_date_id, fix_message_id
+    OFFSET 0
+) k
+LEFT JOIN LATERAL (
+    SELECT j.fix_message ->> '439' AS so_cmta,
+           j.fix_message ->> '100' AS so_ex_dest,
+           j.fix_message ->> '143' AS so_target_location_id
+    FROM fix_capture.fix_message_json j
+    WHERE j.fix_message_id = k.fix_message_id
+      AND j.date_id = k.create_date_id
+      AND j.date_id BETWEEN l_start_date_id and l_end_date_id
+    LIMIT 1
+) fx ON TRUE;
 ANALYZE tmp_606_fix_mapping;
+
+
+ANALYZE tmp_606_jpm_str_ord_base;
+ANALYZE tmp_606_parent_mapping;
+ANALYZE tmp_606_fix_mapping;
+
+CREATE UNIQUE INDEX tmp_606_parent_mapping_uk
+    ON tmp_606_parent_mapping (
+        parent_order_id,
+        create_date_id
+    );
+
+CREATE UNIQUE INDEX tmp_606_fix_mapping_uk
+    ON tmp_606_fix_mapping (
+        fix_message_id,
+        create_date_id
+    );
+
+ANALYZE tmp_606_parent_mapping;
+ANALYZE tmp_606_fix_mapping;
+
+DROP TABLE IF EXISTS tmp_606_jpm_str_ord_v2;
+SET join_collapse_limit = 1;
+RESET join_collapse_limit;
+DROP INDEX IF EXISTS pg_temp.tmp_606_parent_mapping_uk;
+DROP INDEX IF EXISTS pg_temp.tmp_606_fix_mapping_uk;
+EXPLAIN --(ANALYZE, BUFFERS, TIMING OFF)
+CREATE TEMP TABLE tmp_606_jpm_str_ord_v2
+WITH (parallel_workers = 4)
+AS
+SELECT b.status_date_id,
+       b.trading_firm_id,
+       b.create_date_id,
+       b.create_time,
+       po.parent_client_order_id,
+       b.client_order_id,
+       b.parent_order_id,
+       b.order_id,
+       b.side,
+       b.order_qty,
+       b.exec_instruction,
+       b.price,
+       b.stop_price,
+       b.ex_destination,
+       b.exchange_id,
+       b.multileg_reporting_type,
+       b.order_type_id,
+       b.fix_message_id,
+       b.instrument_id,
+       b.instrument_type_id,
+       b.sub_strategy_id,
+       b.sub_strategy_desc,
+       b.strtg_decision_reason_code,
+       b.open_close,
+       b.time_in_force_id,
+       b.account_id,
+       b.client_id_text,
+       fx.so_cmta               AS cmta,
+       b.opt_exec_broker_id,
+       fx.so_ex_dest            AS fx_ex_destination,
+       fx.so_target_location_id AS target_location_id
+
+FROM tmp_606_jpm_str_ord_base b
+
+LEFT JOIN tmp_606_fix_mapping fx
+    ON fx.fix_message_id = b.fix_message_id
+   AND fx.create_date_id = b.create_date_id
+
+JOIN tmp_606_parent_mapping po
+    ON po.parent_order_id = b.lookup_parent_order_id
+   AND po.create_date_id = b.create_date_id;
+
+
+SELECT count(*) AS cnt_total,
+
+       count(*) FILTER (
+           WHERE old.order_id IS NULL
+       ) AS cnt_only_new,
+
+       count(*) FILTER (
+           WHERE new.order_id IS NULL
+       ) AS cnt_only_old,
+
+       count(*) FILTER (
+           WHERE old.order_id IS NOT NULL
+             AND new.order_id IS NOT NULL
+             AND old.* IS DISTINCT FROM new.*
+       ) AS cnt_different
+
+FROM tmp_606_jpm_str_ord old
+
+FULL JOIN tmp_606_jpm_str_ord_v2 new
+    ON old.order_id = new.order_id;
+
+
+
+
+
+
+
+
+
+
+
+DROP TABLE IF EXISTS tmp_606_jpm_str_ord_base;
+
+CREATE TEMP TABLE tmp_606_jpm_str_ord_base AS
+SELECT f.status_date_id,
+       f.trading_firm_id,
+       f.parent_order_id AS lookup_parent_order_id,
+       so.create_date_id,
+       so.create_time,
+       so.client_order_id,
+       so.parent_order_id,
+       so.order_id,
+       so.side,
+       so.order_qty,
+       so.exec_instruction,
+       so.price,
+       so.stop_price,
+       so.ex_destination,
+       so.exchange_id,
+       so.multileg_reporting_type,
+       so.order_type_id,
+       so.fix_message_id,
+       so.instrument_id,
+       f.instrument_type_id,
+       so.sub_strategy_id,
+       so.sub_strategy_desc,
+       so.strtg_decision_reason_code,
+       so.open_close,
+       so.time_in_force_id,
+       so.account_id,
+       so.client_id_text,
+       so.opt_exec_broker_id
+FROM tmp_606_jpm_fyc_both_ord f
+JOIN dwh.client_order so
+    ON so.order_id = f.order_id
+   AND so.parent_order_id IS NOT NULL
+   AND so.create_date_id BETWEEN l_start_date_id AND l_end_date_id
+   AND so.trans_type <> 'F'
+   AND so.multileg_reporting_type IN ('1', '2')
+WHERE f.is_parent = 0;
+
+ANALYZE tmp_606_jpm_str_ord_base;
+
+DROP TABLE IF EXISTS tmp_606_parent_keys;
+
+CREATE TEMP TABLE tmp_606_parent_keys AS
+SELECT DISTINCT
+       lookup_parent_order_id AS parent_order_id,
+       create_date_id
+FROM tmp_606_jpm_str_ord_base;
+
+ANALYZE tmp_606_parent_keys;
+
+
+DROP TABLE IF EXISTS tmp_606_parent_mapping;
+
+CREATE TEMP TABLE tmp_606_parent_mapping AS
+SELECT k.parent_order_id,
+       k.create_date_id,
+       po.client_order_id AS parent_client_order_id
+FROM tmp_606_parent_keys k
+JOIN LATERAL (
+    (
+        SELECT po.client_order_id
+        FROM dwh.client_order po
+        WHERE po.order_id = k.parent_order_id
+          AND po.create_date_id BETWEEN l_start_date_id and l_end_date_id
+          AND po.create_date_id <= k.create_date_id
+        LIMIT 1
+    )
+
+    UNION ALL
+
+    (
+        SELECT po.client_order_id
+        FROM dwh.client_order po
+        WHERE po.order_id = k.parent_order_id
+          AND po.create_date_id >= l_gtc_start_date_id
+          AND po.create_date_id < l_start_date_id
+        LIMIT 1
+    )
+
+    LIMIT 1
+) po ON TRUE;
+
+ANALYZE tmp_606_parent_mapping;
+DROP TABLE IF EXISTS tmp_606_fix_keys;
+
+CREATE TEMP TABLE tmp_606_fix_keys AS
+SELECT DISTINCT
+       fix_message_id,
+       create_date_id
+FROM tmp_606_jpm_str_ord_base
+WHERE fix_message_id IS NOT NULL;
+
+ANALYZE tmp_606_fix_keys;
+
+DROP TABLE IF EXISTS tmp_606_fix_mapping;
+
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+CREATE TEMP TABLE tmp_606_fix_mapping AS
+SELECT k.fix_message_id,
+       k.create_date_id,
+       fx.so_cmta,
+       fx.so_ex_dest,
+       fx.so_target_location_id
+FROM (
+    SELECT fix_message_id,
+           create_date_id
+    FROM tmp_606_fix_keys
+    ORDER BY create_date_id, fix_message_id
+    OFFSET 0
+) k
+LEFT JOIN LATERAL (
+    SELECT j.fix_message ->> '439' AS so_cmta,
+           j.fix_message ->> '100' AS so_ex_dest,
+           j.fix_message ->> '143' AS so_target_location_id
+    FROM fix_capture.fix_message_json j
+    WHERE j.fix_message_id = k.fix_message_id
+      AND j.date_id = k.create_date_id
+      AND j.date_id BETWEEN l_start_date_id and l_end_date_id
+    LIMIT 1
+) fx ON TRUE;
+
+ANALYZE tmp_606_jpm_str_ord_base;
+ANALYZE tmp_606_parent_mapping;
+ANALYZE tmp_606_fix_mapping;
+
+
+DROP TABLE IF EXISTS tmp_606_jpm_str_ord;
+CREATE TEMP TABLE tmp_606_jpm_str_ord
+WITH (parallel_workers = 4)
+AS
+SELECT b.status_date_id,
+       b.trading_firm_id,
+       b.create_date_id,
+       b.create_time,
+       po.parent_client_order_id,
+       b.client_order_id,
+       b.parent_order_id,
+       b.order_id,
+       b.side,
+       b.order_qty,
+       b.exec_instruction,
+       b.price,
+       b.stop_price,
+       b.ex_destination,
+       b.exchange_id,
+       b.multileg_reporting_type,
+       b.order_type_id,
+       b.fix_message_id,
+       b.instrument_id,
+       b.instrument_type_id,
+       b.sub_strategy_id,
+       b.sub_strategy_desc,
+       b.strtg_decision_reason_code,
+       b.open_close,
+       b.time_in_force_id,
+       b.account_id,
+       b.client_id_text,
+       fx.so_cmta               AS cmta,
+       b.opt_exec_broker_id,
+       fx.so_ex_dest            AS fx_ex_destination,
+       fx.so_target_location_id AS target_location_id
+
+FROM tmp_606_jpm_str_ord_base b
+
+LEFT JOIN tmp_606_fix_mapping fx
+    ON fx.fix_message_id = b.fix_message_id
+   AND fx.create_date_id = b.create_date_id
+
+JOIN tmp_606_parent_mapping po
+    ON po.parent_order_id = b.lookup_parent_order_id
+   AND po.create_date_id = b.create_date_id;
