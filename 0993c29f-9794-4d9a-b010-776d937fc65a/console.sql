@@ -394,7 +394,7 @@ FROM tmp_606_jpm_str_ord_base
 WHERE fix_message_id IS NOT NULL;
 
 GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
-
+create index on tmp_606_fix_keys (create_date_id, fix_message_id);
 ANALYZE tmp_606_fix_keys;
 
 RAISE NOTICE 'AU3.1: FIX keys: % rows, duration: %',
@@ -410,32 +410,6 @@ RAISE NOTICE 'AU3.1: FIX keys: % rows, duration: %',
 l_step_started_at := clock_timestamp();
 
 DROP TABLE IF EXISTS tmp_606_fix_mapping;
-/*
-CREATE TEMP TABLE tmp_606_fix_mapping AS
-SELECT k.fix_message_id,
-       k.create_date_id,
-       fx.so_cmta,
-       fx.so_ex_dest,
-       fx.so_target_location_id
-FROM (
-    SELECT fix_message_id,
-           create_date_id
-    FROM tmp_606_fix_keys
-    ORDER BY create_date_id, fix_message_id
-    OFFSET 0
-) k
-LEFT JOIN LATERAL (
-    SELECT j.fix_message ->> '439' AS so_cmta,
-           j.fix_message ->> '100' AS so_ex_dest,
-           j.fix_message ->> '143' AS so_target_location_id
-    FROM fix_capture.fix_message_json j
-    WHERE j.fix_message_id = k.fix_message_id
-      AND j.date_id = k.create_date_id
-      AND j.date_id BETWEEN l_start_date_id
-                        AND l_end_date_id
-    LIMIT 1
-) fx ON TRUE;
-    */
 
 CREATE TEMP TABLE tmp_606_fix_mapping AS
 SELECT k.fix_message_id,
@@ -451,11 +425,18 @@ FROM (
     OFFSET 0
 ) k
 LEFT JOIN LATERAL (
-    SELECT cmta as so_cmta,
-           ex_dest AS so_ex_dest,
-           target_location_id AS so_target_location_id
-    FROM trash.get_3_tags(in_fix_message_id := k.fix_message_id, in_date_id := k.create_date_id)
+    SELECT j.fix_message_jsonb ->> '439' AS so_cmta,
+           j.fix_message_jsonb ->> '100' AS so_ex_dest,
+           j.fix_message_jsonb ->> '143' AS so_target_location_id
+    FROM fix_capture.fix_message_json j
+    WHERE j.fix_message_id = k.fix_message_id
+      AND j.date_id = k.create_date_id
+      AND j.date_id BETWEEN l_start_date_id
+                        AND l_end_date_id
+    order by date_id
+    LIMIT 1
 ) fx ON TRUE;
+
 
 GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
 
@@ -4165,6 +4146,7 @@ begin
         select j.fix_message ->> '439' as cmta,
                j.fix_message ->> '100' as ex_dest,
                j.fix_message ->> '143' as target_location_id
+        select *
         from fix_capture.fix_message_json j
         where j.fix_message_id = in_fix_message_id
           and j.date_id = in_date_id
