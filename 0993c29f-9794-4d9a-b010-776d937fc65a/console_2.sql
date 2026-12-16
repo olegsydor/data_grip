@@ -1,8 +1,8 @@
 SELECT *
 FROM trash.so_report_ihs_markit_606a_jpm_execution_report2(
     p_trading_firm_ids => ARRAY['jpmemm'],
-    p_start_date_id    => 20261215,
-    p_end_date_id      => 20261215
+    p_start_date_id    => 20261101,
+    p_end_date_id      => 20261130
 );
 
 
@@ -30,6 +30,7 @@ declare
     l_load_id           integer;
     l_step_id           integer;
     l_step_started_at   timestamptz;
+
 
 begin
 
@@ -103,10 +104,9 @@ begin
     into l_step_id;
 
 
-    --  accounts  parallel  temp  table
     drop table if exists tmp_606_jpm_accounts;
     create temp table tmp_606_jpm_accounts
-        --         with (parallel_workers = 4)
+--         with (parallel_workers = 4)
 --         ON COMMIT drop
     as
     select ac.account_id, ac.trading_firm_id
@@ -128,28 +128,29 @@ begin
     into l_step_id;
 
     --  street  FYC  temp  table
-    DROP TABLE IF EXISTS tmp_606_fyc_base;
+   DROP TABLE IF EXISTS tmp_606_fyc_base;
 
-    CREATE TEMP TABLE tmp_606_fyc_base AS
-    SELECT f.order_id,
-           f.status_date_id,
-           f.instrument_type_id,
-           CASE
-               WHEN f.parent_order_id IS NULL THEN 1
-               ELSE 0
-               END AS is_parent,
-           f.parent_order_id,
-           ac.trading_firm_id
-    FROM tmp_606_jpm_accounts ac
-             JOIN data_marts.f_yield_capture f
-                  ON f.account_id = ac.account_id
-    WHERE f.status_date_id BETWEEN l_start_date_id
-              AND l_end_date_id;
-    get diagnostics l_row_cnt = row_count;
+CREATE TEMP TABLE tmp_606_fyc_base AS
+SELECT f.order_id,
+       f.status_date_id,
+       f.instrument_type_id,
+       CASE
+           WHEN f.parent_order_id IS NULL THEN 1
+           ELSE 0
+       END AS is_parent,
+       f.parent_order_id,
+       ac.trading_firm_id
+FROM tmp_606_jpm_accounts ac
+JOIN data_marts.f_yield_capture f
+    ON f.account_id = ac.account_id
+WHERE f.status_date_id BETWEEN l_start_date_id
+                           AND l_end_date_id;
+get diagnostics l_row_cnt = row_count;
     select public.load_log(l_load_id, l_step_id, 'tmp_606_fyc_base', l_row_cnt, 'I')
     into l_step_id;
-    ANALYZE tmp_606_fyc_base;
+ANALYZE tmp_606_fyc_base;
 
+    create index on tmp_606_fyc_base (status_date_id, order_id);
 
     DROP TABLE IF EXISTS tmp_606_fyc_parent_routed;
 
@@ -266,6 +267,26 @@ begin
         l_row_cnt,
         clock_timestamp() - l_step_started_at;
 
+    -- ============================================================
+-- AU3.1: Distinct FIX message keys
+-- ============================================================
+drop table if exists tmp_606_fix_mapping;
+    create temp table tmp_606_fix_mapping as
+    SELECT
+        j.fix_message_id,
+        j.date_id as create_date_id,
+        j.fix_message_jsonb ->> '439' AS so_cmta,
+           j.fix_message_jsonb ->> '100' AS so_ex_dest,
+           j.fix_message_jsonb ->> '143' AS so_target_location_id
+    FROM fix_capture.fix_message_json j
+    WHERE exists (select null from tmp_606_jpm_str_ord_base str where str.fix_message_id = j.fix_message_id and str.create_date_id = j.date_id)
+      AND j.date_id BETWEEN l_start_date_id
+                        AND l_end_date_id;
+    GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
+    create index on tmp_606_fix_mapping (fix_message_id, create_date_id);
+    ANALYZE tmp_606_fix_mapping;
+    select public.load_log(l_load_id, l_step_id, 'tmp_606_fix_mapping', l_row_cnt, 'I')
+    into l_step_id;
 
     -- ============================================================
 -- AU2.1: Distinct parent keys
@@ -340,7 +361,7 @@ begin
         l_row_cnt,
         clock_timestamp() - l_step_started_at;
 
-
+/*
     -- ============================================================
 -- AU3.1: Distinct FIX message keys
 -- ============================================================
@@ -375,7 +396,7 @@ begin
         clock_timestamp() - l_step_started_at;
     select public.load_log(l_load_id, l_step_id, 'tmp_606_fix_mapping', l_row_cnt, 'I')
     into l_step_id;
-
+*/
     -- ============================================================
 -- AU4: Final street orders assembly
 -- ============================================================
