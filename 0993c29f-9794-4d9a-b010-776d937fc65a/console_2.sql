@@ -332,8 +332,10 @@ begin
     into l_step_id;
 
     DROP TABLE tmp_606_parent_keys;
-    create index on tmp_606_parent_mapping (lookup_parent_order_id, create_date_id)
+    create index on tmp_606_parent_mapping (parent_order_id, create_date_id);
+
     ANALYZE tmp_606_parent_mapping;
+
     RAISE NOTICE 'AU2.2: Parent mapping: % rows, duration: %',
         l_row_cnt,
         clock_timestamp() - l_step_started_at;
@@ -417,22 +419,21 @@ begin
            fx.so_ex_dest            AS fx_ex_destination,
            fx.so_target_location_id AS target_location_id
     FROM tmp_606_jpm_str_ord_base b
-             JOIN tmp_606_parent_mapping po
-                  ON po.parent_order_id = b.lookup_parent_order_id
-                      AND po.create_date_id = b.create_date_id
+             JOIN lateral (select * from tmp_606_parent_mapping po
+                  where po.parent_order_id = b.lookup_parent_order_id
+                      AND po.create_date_id = b.create_date_id limit 1) po on true
 --              LEFT JOIN tmp_606_fix_mapping fx
 --                        ON fx.fix_message_id = b.fix_message_id
 --                            AND fx.create_date_id = b.create_date_id;
     LEFT JOIN LATERAL (
-    SELECT j.fix_message_jsonb ->> '439' AS so_cmta,
-           j.fix_message_jsonb ->> '100' AS so_ex_dest,
-           j.fix_message_jsonb ->> '143' AS so_target_location_id
+    SELECT j.fix_message ->> '439' AS so_cmta,
+           j.fix_message ->> '100' AS so_ex_dest,
+           j.fix_message ->> '143' AS so_target_location_id
     FROM fix_capture.fix_message_json j
     WHERE j.fix_message_id = b.fix_message_id
       AND j.date_id = b.create_date_id
       AND j.date_id BETWEEN l_start_date_id
                         AND l_end_date_id
-    order by date_id
     LIMIT 1
 ) fx ON TRUE;
 
