@@ -159,8 +159,7 @@ ANALYZE tmp_606_fyc_base;
            b.status_date_id,
            to_char(f.routed_time, 'YYYYMMDD')::integer
                AS order_routed_date_id
-    FROM (SELECT DISTINCT order_id,
-                          status_date_id
+    FROM (SELECT DISTINCT status_date_id, order_id
           FROM tmp_606_fyc_base
           WHERE is_parent = 1
           ORDER BY status_date_id, order_id
@@ -466,6 +465,7 @@ drop table if exists tmp_606_fix_mapping;
     GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
 
     ANALYZE tmp_606_jpm_str_ord;
+    create index on tmp_606_jpm_str_ord (status_date_id, order_id);
 
 
     -- ============================================================
@@ -706,7 +706,7 @@ drop table if exists tmp_606_fix_mapping;
                                and ec.date_id = tr.date_id
                                and ec.date_id between l_start_date_id
                                   and l_end_date_id
-        where ex.exec_type IN ('F', 'G')
+        where true
           and tr.date_id between l_start_date_id
             and l_end_date_id
           and tr.date_id = ex.exec_date_id
@@ -714,7 +714,7 @@ drop table if exists tmp_606_fix_mapping;
           and tr.secondary_order_id = s.client_order_id
           and tr.secondary_exch_exec_id = ex.exch_exec_id
           and tr.is_busted = 'N'
-        ) tr on true
+        ) tr on true and ex.exec_type IN ('F', 'G')
              left join dwh.d_exec_type et
                        on ex.exec_type = et.exec_type
              left join dwh.d_exchange e
@@ -908,6 +908,8 @@ drop table if exists tmp_606_fix_mapping;
     get diagnostics l_row_cnt = row_count;
     raise notice 'l_row_cnt = %', l_row_cnt;
 
+    drop table tmp_606_jpm_str_ord;
+
     insert into tmp_606_jpm_src
     select to_char(to_date(po.status_date_id::varchar, 'YYYYMMDD'), 'DD/MM/YYYY')::varchar as trade_date
          , to_char(to_date(po.create_date_id::varchar, 'YYYYMMDD'), 'DD/MM/YYYY')::varchar as order_creation_date
@@ -982,21 +984,22 @@ drop table if exists tmp_606_fix_mapping;
     SELECT exec_instruction_id,
            exec_instruction_name
     FROM staging.exec_instruction;
-
+    get diagnostics l_row_cnt_ = row_count;
+    raise notice 'tmp_606_exec_instruction l_row_cnt = %', l_row_cnt_;
     ANALYZE tmp_606_exec_instruction;
 
 
     DROP TABLE IF EXISTS tmp_606_instrument_ids;
-
     CREATE TEMP TABLE tmp_606_instrument_ids AS
     SELECT DISTINCT instrument_id
     FROM tmp_606_jpm_src
     WHERE instrument_id IS NOT NULL;
+    get diagnostics l_row_cnt_ = row_count;
+    raise notice 'tmp_606_instrument_ids l_row_cnt = %', l_row_cnt_;
 
     ANALYZE tmp_606_instrument_ids;
 
     DROP TABLE IF EXISTS tmp_606_instrument_mapping;
-
     CREATE TEMP TABLE tmp_606_instrument_mapping AS
     SELECT k.instrument_id,
            i.symbol,
@@ -1024,6 +1027,8 @@ drop table if exists tmp_606_fix_mapping;
         WHERE oc.instrument_id = i.instrument_id
         OFFSET 0
         ) oc ON TRUE;
+    get diagnostics l_row_cnt_ = row_count;
+    raise notice 'tmp_606_instrument_mapping l_row_cnt = %', l_row_cnt_;
     ANALYZE tmp_606_instrument_mapping;
 
     drop table if exists t_result;
