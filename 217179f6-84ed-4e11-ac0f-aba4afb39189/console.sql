@@ -11,3 +11,6 @@ from FlexConfig.dbo.TUser tu with (nolock)
 inner join FlexConfig.dbo.TEntity te with (nolock) on te.ID = tu.EntityID
 left join FlexConfig.dbo.TPerson tp with (nolock) on tp.PersonId = tu.PersonID
 where tu.DashOMS in (1, 2)
+
+
+select * from FlexConfig.dbo.TUser
