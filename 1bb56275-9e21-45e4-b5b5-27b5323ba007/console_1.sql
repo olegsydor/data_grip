@@ -561,3 +561,39 @@ begin
 end;
 $function$
 ;
+
+
+with fx as (select f.fix_message_jsonb ->> '10707' AS tag_10707,
+                                   f.fix_message_jsonb ->> '11'    AS tag_11,
+                                   f.fix_message_jsonb ->> '10579' AS tag_10579,
+                                   f.fix_message_jsonb ->> '10585' AS tag_10585
+                            from staging.fix_message_json f
+                            where true
+                              and f.date_id = 20261217
+                            -- 10
+                            )
+select tr.client_order_id,
+       tr.exch_exec_id,
+       tr.trade_fix_message_id,
+       tr.is_busted,
+--        f.fix_message_id as "nafig nenado",
+       (select f.fix_message_jsonb ->> '10707' from staging.fix_message_json f
+                            where f.fix_message_id = tr.trade_fix_message_id
+                              and f.date_id = tr.date_id) as tag_10707,
+       tag_11,
+       tag_10579,
+       tag_10585
+from genesis2.trade_record tr
+         left join lateral (select f.fix_message_jsonb ->> '10707' AS tag_10707,
+                                   f.fix_message_jsonb ->> '11'    AS tag_11,
+                                   f.fix_message_jsonb ->> '10579' AS tag_10579,
+                                   f.fix_message_jsonb ->> '10585' AS tag_10585
+                            from staging.fix_message_json f
+                            where f.fix_message_id = tr.trade_fix_message_id
+                              and f.date_id = tr.date_id
+                              and f.date_id = 20261217
+                            limit 1) f on true
+where tr.date_id = 20261217
+  and tr.account_id = 78834;
+
+

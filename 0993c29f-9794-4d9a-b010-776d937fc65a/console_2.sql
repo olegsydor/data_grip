@@ -1340,3 +1340,6 @@ drop table if exists tmp_606_fix_mapping;
 end;
 $function$
 ;
+
+
+
