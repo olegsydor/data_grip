@@ -1,9 +1,9 @@
-create view blaze7.user_configuration as
+create or replace view blaze7.user_configuration as
 select te."Name"                                  "Entity Name",
        tu."Username"                              "User Name",
        concat(tp."FirstName", ' ', tp."LastName") "Full Name",
        tp."Email1"                                "Email",
-       case tu."DashOMS"
+       case tu."StatusCode"
            when 0 then 'PndActive'
            when 1 then 'Active'
            when 2 then 'Disabled'
