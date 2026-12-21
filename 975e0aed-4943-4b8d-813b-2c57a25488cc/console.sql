@@ -1,3 +1,4 @@
+create view blaze7.user_configuration as
 select te."Name"                                  "Entity Name",
        tu."Username"                              "User Name",
        concat(tp."FirstName", ' ', tp."LastName") "Full Name",
