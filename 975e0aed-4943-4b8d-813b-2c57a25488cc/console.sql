@@ -16,3 +16,5 @@ from gnat_configuration."TUser" tu
          inner join gnat_configuration."TEntity" te on te."ID" = tu."EntityID"
          left join gnat_configuration."TPerson" tp on tp."PersonId" = tu."PersonID"
 where tu."DashOMS" in (1, 2)
+
+."TUser"
