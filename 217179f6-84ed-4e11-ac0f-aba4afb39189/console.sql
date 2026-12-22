@@ -7,7 +7,7 @@ case tu.StatusCode when 0 then 'PndActive'
 case tu.DashOMS when 1 then 'Dash OMS only'
 				when 2 then 'Classic and Dash OMS' end "Access Permission",
 tu.CreateDate "Create Date"
- select tu.StatusCode, *
+--  select tu.StatusCode, *
 from FlexConfig.dbo.TUser tu with (nolock)
 inner join FlexConfig.dbo.TEntity te with (nolock) on te.ID = tu.EntityID
 left join FlexConfig.dbo.TPerson tp with (nolock) on tp.PersonId = tu.PersonID
@@ -16,4 +16,3 @@ and te.Name = 'Bay Crest Partners LLC'
 order by 1, 2
 
 
-select * from FlexConfig.dbo.TEntity
