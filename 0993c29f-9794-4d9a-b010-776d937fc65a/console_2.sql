@@ -30,8 +30,8 @@ declare
     l_load_id           integer;
     l_step_id           integer;
     l_step_started_at   timestamptz;
-l_min_fix_message_id int8;
-    l_max_fix_message_id int8;
+
+
 
 begin
 
@@ -270,31 +270,24 @@ ANALYZE tmp_606_fyc_base;
     -- ============================================================
 -- AU3.1: Distinct FIX message keys
 -- ============================================================
-    select min(fix_message_id) as min_fix_message_id,
-           max(fix_message_id) as max_fix_message_id
-    into l_min_fix_message_id, l_max_fix_message_id
-        FROM fix_capture.fix_message_json j
-     where true
-        AND j.date_id BETWEEN l_start_date_id
-                        AND l_end_date_id;
-
-    select public.load_log(l_load_id, l_step_id, 'interval of fix_messages', 1, 'I')
-    into l_step_id;
-
 drop table if exists tmp_606_fix_mapping;
     create temp table tmp_606_fix_mapping with  (parallel_workers  =  4) as
     SELECT
-        j.fix_message_id,
-        j.date_id as create_date_id,
-        j.fix_message_jsonb ->> '439' AS so_cmta,
+        str.fix_message_id,
+        str.create_date_id,
+        j.so_cmta,
+           j.so_ex_dest,
+           j.so_target_location_id
+    FROM tmp_606_jpm_str_ord_base str
+    join lateral(select j.fix_message_jsonb ->> '439' AS so_cmta,
            j.fix_message_jsonb ->> '100' AS so_ex_dest,
            j.fix_message_jsonb ->> '143' AS so_target_location_id
-    FROM fix_capture.fix_message_json j
-    join lateral(select null from tmp_606_jpm_str_ord_base str where str.fix_message_id = j.fix_message_id and str.create_date_id = j.date_id) str on true
+                 from fix_capture.fix_message_json j
+                 where true
+                   AND j.date_id BETWEEN l_start_date_id AND l_end_date_id
+                   and str.fix_message_id = j.fix_message_id and str.create_date_id = j.date_id limit 1) j on true
       where true
-        AND j.date_id BETWEEN l_start_date_id
-                        AND l_end_date_id
-    and j.fix_message_id between l_min_fix_message_id and l_max_fix_message_id;
+;
 
     GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
 
