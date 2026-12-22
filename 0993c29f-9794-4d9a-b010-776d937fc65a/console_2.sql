@@ -286,8 +286,7 @@ drop table if exists tmp_606_fix_mapping;
                  where true
                    AND j.date_id BETWEEN l_start_date_id AND l_end_date_id
                    and str.fix_message_id = j.fix_message_id and str.create_date_id = j.date_id limit 1) j on true
-      where true
-;
+      where true;
 
     GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
 
@@ -590,7 +589,8 @@ drop table if exists tmp_606_fix_mapping;
         with (parallel_workers = 4)
 -- on commit drop
     as
-    select ex.exec_date_id,
+
+select ex.exec_date_id,
            ex.exec_time,
            ex.order_id,
            ex.exec_id,
@@ -639,95 +639,87 @@ drop table if exists tmp_606_fix_mapping;
            tr.trade_record_id,
            tr.cmta                                    AS ftr_cmta,
            tr.exec_broker                             AS ftr_exec_broker
-    FROM (SELECT order_id,
-                 status_date_id,
-                 parent_order_id,
-                 client_order_id
-          FROM tmp_606_jpm_str_ord
-          ORDER BY status_date_id, order_id
-          OFFSET 0) s
+          FROM tmp_606_jpm_str_ord s
              JOIN LATERAL (
-        SELECT ex.exec_date_id,
-               ex.exec_time,
-               ex.order_id,
-               ex.exec_id,
-               ex.exch_exec_id,
-               ex.exec_broker,
-               ex.contra_broker,
-               ex.exec_type,
-               ex.order_status,
-               ex.last_qty,
-               ex.last_px,
-               ex.leaves_qty,
-               ex.cum_qty,
-               ex.is_busted,
-               ex.bust_qty,
-               ex.last_mkt,
-               ex.exchange_id,
-               ex.secondary_order_id,
-               ex.secondary_exch_exec_id,
-               ex.account_id,
-               ex.fix_message_id,
-               ex.auction_id,
-               ex.match_qty,
-               ex.match_px,
-               ex.internal_component_type,
-               ex.trade_liquidity_indicator
-        FROM dwh.execution ex
-        WHERE ex.order_id = s.order_id
-          AND ex.exec_date_id = s.status_date_id
-          AND ex.exec_date_id BETWEEN l_start_date_id
-            AND l_end_date_id
-          and (
-            ex.order_status in ('1', '2', '4', '5', '8')
-                or ex.exec_type in ('F', 'G')
-            )
-          and ex.exec_type <> 'y'
-          and ex.is_parent_level = false
-        offset 0
-        ) ex on true
+                        SELECT ex.exec_date_id,
+                               ex.exec_time,
+                               ex.order_id,
+                               ex.exec_id,
+                               ex.exch_exec_id,
+                               ex.exec_broker,
+                               ex.contra_broker,
+                               ex.exec_type,
+                               ex.order_status,
+                               ex.last_qty,
+                               ex.last_px,
+                               ex.leaves_qty,
+                               ex.cum_qty,
+                               ex.is_busted,
+                               ex.bust_qty,
+                               ex.last_mkt,
+                               ex.exchange_id,
+                               ex.secondary_order_id,
+                               ex.secondary_exch_exec_id,
+                               ex.account_id,
+                               ex.fix_message_id,
+                               ex.auction_id,
+                               ex.match_qty,
+                               ex.match_px,
+                               ex.internal_component_type,
+                               ex.trade_liquidity_indicator
+                        FROM dwh.execution ex
+                        WHERE ex.order_id = s.order_id
+                          AND ex.exec_date_id = s.status_date_id
+                          AND ex.exec_date_id BETWEEN l_start_date_id
+                            AND l_end_date_id
+                          and (
+                            ex.order_status in ('1', '2', '4', '5', '8')
+                                or ex.exec_type in ('F', 'G')
+                            )
+                          and ex.exec_type <> 'y'
+                          and ex.is_parent_level = false
+                        offset 0
+                        ) ex on true
              left join lateral (
-        select min(tr.is_busted)                           as is_busted,
-               max(tr.cmta)                                as cmta,
-               max(tr.exec_broker)                         as exec_broker,
-               max(tr.exch_exec_id)                        as exch_exec_id,
-               max(tr.trade_record_id)                     as trade_record_id,
+                            select min(tr.is_busted)                           as is_busted,
+                                   max(tr.cmta)                                as cmta,
+                                   max(tr.exec_broker)                         as exec_broker,
+                                   max(tr.exch_exec_id)                        as exch_exec_id,
+                                   max(tr.trade_record_id)                     as trade_record_id,
 
-               sum(ec.payment_for_order_flow_received)     as payment_for_order_flow_received,
+                                   sum(ec.payment_for_order_flow_received)     as payment_for_order_flow_received,
 
-               sum(ec.payment_for_profit_sharing_received) as payment_for_profit_sharing_received,
+                                   sum(ec.payment_for_profit_sharing_received) as payment_for_profit_sharing_received,
 
-               sum(ec.rebate_received_for_order_execution) as rebate_received_for_order_execution,
+                                   sum(ec.rebate_received_for_order_execution) as rebate_received_for_order_execution,
 
-               sum(ec.fee_paid_for_order_execution)        as fee_paid_for_order_execution,
+                                   sum(ec.fee_paid_for_order_execution)        as fee_paid_for_order_execution,
 
-               sum(ec.net_fee_rebate)                      as net_fee_rebate,
+                                   sum(ec.net_fee_rebate)                      as net_fee_rebate,
 
-               sum(ec.net_amount_paid_received)            as net_amount_paid_received,
+                                   sum(ec.net_amount_paid_received)            as net_amount_paid_received,
 
-               avg(ec.net_rate_per_share)                  as net_rate_per_share
-        from dwh.flat_trade_record tr
-                 left join eod_reports.ihs_markit_606_economic_fields ec
-                           on ec.trade_record_id = tr.trade_record_id
-                               and ec.date_id = tr.date_id
-                               and ec.date_id between l_start_date_id
-                                  and l_end_date_id
-        where true
-          and tr.date_id between l_start_date_id
-            and l_end_date_id
-          and tr.date_id = ex.exec_date_id
-          and tr.order_id = s.parent_order_id
-          and tr.secondary_order_id = s.client_order_id
-          and tr.secondary_exch_exec_id = ex.exch_exec_id
-          and tr.is_busted = 'N'
-        ) tr on true and ex.exec_type IN ('F', 'G')
-             left join dwh.d_exec_type et
-                       on ex.exec_type = et.exec_type
-             left join dwh.d_exchange e
-                       on ex.exchange_id = e.exchange_id
-                           and e.is_active = true
-             left join dwh.d_order_status os
-                       on ex.order_status::varchar = os.order_status;
+                                   avg(ec.net_rate_per_share)                  as net_rate_per_share
+                            from dwh.flat_trade_record tr
+                                     left join eod_reports.ihs_markit_606_economic_fields ec
+                                               on ec.trade_record_id = tr.trade_record_id
+                                                   and ec.date_id = tr.date_id
+                                                   and ec.date_id between l_start_date_id and l_end_date_id
+                            where true
+                              and tr.date_id between l_start_date_id and l_end_date_id
+                              and tr.date_id = ex.exec_date_id
+                              and tr.order_id = s.parent_order_id
+                              and tr.secondary_order_id = s.client_order_id
+                              and tr.secondary_exch_exec_id = ex.exch_exec_id
+                              and tr.is_busted = 'N'
+                        ) tr on true and ex.exec_type IN ('F', 'G')
+                             left join dwh.d_exec_type et
+                                       on ex.exec_type = et.exec_type
+                             left join dwh.d_exchange e
+                                       on ex.exchange_id = e.exchange_id
+                                           and e.is_active = true
+                             left join dwh.d_order_status os
+                                       on ex.order_status::varchar = os.order_status;
 
     get diagnostics l_row_cnt = row_count;
     raise notice 'l_row_cnt = %', l_row_cnt;
