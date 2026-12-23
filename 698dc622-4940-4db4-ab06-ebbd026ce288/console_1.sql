@@ -38,4 +38,4 @@ $$
       and entity_id = any (in_blazeentitieslist);
 $$;
 
-select * from dash360.report_configured_users('{1}', '{1}')
+select * from dash360.report_configured_users('{1, 2}', '{1,2,3}')
