@@ -17,4 +17,21 @@ from gnat_configuration."TUser" tu
          left join gnat_configuration."TPerson" tp on tp."PersonId" = tu."PersonID"
 where tu."DashOMS" in (1, 2)
 
-."TUser"
+SELECT
+    e.entity_name,
+    u.username AS user_name,
+    concat_ws(' ', p.first_name, p.last_name) AS full_name,
+    u.email,
+    CASE u.user_status
+        WHEN 0 THEN 'Onboarding'
+        WHEN 1 THEN 'Active'
+        WHEN 3 THEN 'Suspended'
+    END AS status_code,
+    'Dash OMS only' AS access,
+    NULL::timestamptz AS create_date
+FROM blaze7_configuration."user" u
+INNER JOIN blaze7_configuration.entity e
+    ON e.entity_id = u.entity_id
+LEFT JOIN blaze7_configuration.user_personal_data p
+    ON p.user_id = u.user_id
+ORDER BY e.entity_name, u.username;
