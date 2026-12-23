@@ -1,9 +1,9 @@
-SELECT *
-FROM trash.so_report_ihs_markit_606a_jpm_execution_report2(
-    p_trading_firm_ids => ARRAY['jpmemm'],
-    p_start_date_id    => 20261101,
-    p_end_date_id      => 20261130
-);
+select *
+from trash.so_report_ihs_markit_606a_jpm_execution_report2(
+        p_trading_firm_ids => array ['jpmemm'],
+        p_start_date_id => 20261101,
+        p_end_date_id => 20261130
+     );
 
 
 DROP FUNCTION if exists trash.so_report_ihs_markit_606a_jpm_execution_report2(int4, int4, _varchar, _int8);
@@ -30,7 +30,6 @@ declare
     l_load_id           integer;
     l_step_id           integer;
     l_step_started_at   timestamptz;
-
 
 
 begin
@@ -107,7 +106,7 @@ begin
 
     drop table if exists tmp_606_jpm_accounts;
     create temp table tmp_606_jpm_accounts
---         with (parallel_workers = 4)
+        --         with (parallel_workers = 4)
 --         ON COMMIT drop
     as
     select ac.account_id, ac.trading_firm_id
@@ -129,27 +128,27 @@ begin
     into l_step_id;
 
     --  street  FYC  temp  table
-   DROP TABLE IF EXISTS tmp_606_fyc_base;
+    DROP TABLE IF EXISTS tmp_606_fyc_base;
 
-CREATE TEMP TABLE tmp_606_fyc_base AS
-SELECT f.order_id,
-       f.status_date_id,
-       f.instrument_type_id,
-       CASE
-           WHEN f.parent_order_id IS NULL THEN 1
-           ELSE 0
-       END AS is_parent,
-       f.parent_order_id,
-       ac.trading_firm_id
-FROM tmp_606_jpm_accounts ac
-JOIN data_marts.f_yield_capture f
-    ON f.account_id = ac.account_id
-WHERE f.status_date_id BETWEEN l_start_date_id
-                           AND l_end_date_id;
-get diagnostics l_row_cnt = row_count;
+    CREATE TEMP TABLE tmp_606_fyc_base AS
+    SELECT f.order_id,
+           f.status_date_id,
+           f.instrument_type_id,
+           CASE
+               WHEN f.parent_order_id IS NULL THEN 1
+               ELSE 0
+               END AS is_parent,
+           f.parent_order_id,
+           ac.trading_firm_id
+    FROM tmp_606_jpm_accounts ac
+             JOIN data_marts.f_yield_capture f
+                  ON f.account_id = ac.account_id
+    WHERE f.status_date_id BETWEEN l_start_date_id
+              AND l_end_date_id;
+    get diagnostics l_row_cnt = row_count;
     select public.load_log(l_load_id, l_step_id, 'tmp_606_fyc_base', l_row_cnt, 'I')
     into l_step_id;
-ANALYZE tmp_606_fyc_base;
+    ANALYZE tmp_606_fyc_base;
 
     create index on tmp_606_fyc_base (status_date_id, order_id);
 
@@ -199,12 +198,10 @@ ANALYZE tmp_606_fyc_base;
     get diagnostics l_row_cnt = row_count;
     raise notice 'l_row_cnt = %', l_row_cnt;
 
-    ANALYZE tmp_606_jpm_fyc_both_ord;
-
     DROP TABLE tmp_606_fyc_parent_routed;
     DROP TABLE tmp_606_fyc_base;
 
-    analyze tmp_606_jpm_fyc_both_ord;
+    ANALYZE tmp_606_jpm_fyc_both_ord;
 
     select public.load_log(l_load_id, l_step_id, 'Both FYC orders insert into tmp', l_row_cnt, 'I')
     into l_step_id;
@@ -257,11 +254,12 @@ ANALYZE tmp_606_fyc_base;
     WHERE f.is_parent = 0;
 
     GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
-    ANALYZE tmp_606_jpm_str_ord_base;
+
     select public.load_log(l_load_id, l_step_id, 'tmp_606_jpm_str_ord_base', l_row_cnt, 'I')
     into l_step_id;
 
     create index on tmp_606_jpm_str_ord_base (fix_message_id, create_date_id);
+    analyze tmp_606_jpm_str_ord_base;
 
     RAISE NOTICE 'AU1: Street orders base: % rows, duration: %',
         l_row_cnt,
@@ -270,23 +268,40 @@ ANALYZE tmp_606_fyc_base;
     -- ============================================================
 -- AU3.1: Distinct FIX message keys
 -- ============================================================
-drop table if exists tmp_606_fix_mapping;
-    create temp table tmp_606_fix_mapping with  (parallel_workers  =  4) as
-    SELECT
-        str.fix_message_id,
-        str.create_date_id,
-        j.so_cmta,
+    drop table if exists tmp_606_fix_mapping;
+    create temp table tmp_606_fix_mapping
+        with (parallel_workers = 4)
+        as
+    /*
+        SELECT str.fix_message_id,
+           str.create_date_id,
+           j.so_cmta,
            j.so_ex_dest,
            j.so_target_location_id
     FROM tmp_606_jpm_str_ord_base str
-    join lateral(select j.fix_message_jsonb ->> '439' AS so_cmta,
-           j.fix_message_jsonb ->> '100' AS so_ex_dest,
-           j.fix_message_jsonb ->> '143' AS so_target_location_id
-                 from fix_capture.fix_message_json j
-                 where true
-                   AND j.date_id BETWEEN l_start_date_id AND l_end_date_id
-                   and str.fix_message_id = j.fix_message_id and str.create_date_id = j.date_id limit 1) j on true
-      where true;
+             join lateral (select j.fix_message_jsonb ->> '439' AS so_cmta,
+                                  j.fix_message_jsonb ->> '100' AS so_ex_dest,
+                                  j.fix_message_jsonb ->> '143' AS so_target_location_id
+                           from fix_capture.fix_message_json j
+                           where true
+                             AND j.date_id BETWEEN l_start_date_id AND l_end_date_id
+                             and str.fix_message_id = j.fix_message_id
+                             and str.create_date_id = j.date_id
+                           limit 1) j on true
+    where true;
+    */
+    select str.fix_message_id,
+           str.create_date_id,
+           j.fix_message_jsonb
+    from tmp_606_jpm_str_ord_base str
+             join lateral (select j.fix_message_jsonb
+                           from fix_capture.fix_message_json j
+                           where true
+                             and j.date_id between l_start_date_id and l_end_date_id
+                             and j.fix_message_id = str.fix_message_id
+                             and j.date_id = str.create_date_id
+                           limit 1) j on true
+    where true;
 
     GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
 
@@ -370,42 +385,6 @@ drop table if exists tmp_606_fix_mapping;
         l_row_cnt,
         clock_timestamp() - l_step_started_at;
 
-/*
-    -- ============================================================
--- AU3.1: Distinct FIX message keys
--- ============================================================
-
-    l_step_started_at := clock_timestamp();
-
-    DROP TABLE IF EXISTS tmp_606_fix_mapping;
-
-    CREATE TEMP TABLE tmp_606_fix_mapping AS
-    SELECT distinct on (k.fix_message_id, k.create_date_id)
-           k.fix_message_id,
-           k.create_date_id,
-           j.fix_message_jsonb ->> '439' AS so_cmta,
-           j.fix_message_jsonb ->> '100' AS so_ex_dest,
-           j.fix_message_jsonb ->> '143' AS so_target_location_id
-    FROM tmp_606_jpm_str_ord_base k
-             join fix_capture.fix_message_json j
-                  on j.fix_message_id = k.fix_message_id
-                      AND j.date_id = k.create_date_id
-                      AND j.date_id BETWEEN l_start_date_id
-                         AND l_end_date_id
-    WHERE k.fix_message_id IS NOT NULL
-    AND j.date_id BETWEEN l_start_date_id
-                         AND l_end_date_id;
-
-    GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
-    create index on tmp_606_fix_mapping (fix_message_id, create_date_id);
-    ANALYZE tmp_606_fix_mapping;
-
-    RAISE NOTICE 'AU3.1: FIX keys: % rows, duration: %',
-        l_row_cnt,
-        clock_timestamp() - l_step_started_at;
-    select public.load_log(l_load_id, l_step_id, 'tmp_606_fix_mapping', l_row_cnt, 'I')
-    into l_step_id;
-*/
     -- ============================================================
 -- AU4: Final street orders assembly
 -- ============================================================
@@ -444,28 +423,24 @@ drop table if exists tmp_606_fix_mapping;
            b.time_in_force_id,
            b.account_id,
            b.client_id_text,
-           fx.so_cmta               AS cmta,
+--            fx.so_cmta               AS cmta,
+           fx.fix_message_jsonb ->> '439' AS cmta,
            b.opt_exec_broker_id,
-           fx.so_ex_dest            AS fx_ex_destination,
-           fx.so_target_location_id AS target_location_id
+--            fx.so_ex_dest            AS fx_ex_destination,
+--            fx.so_target_location_id AS target_location_id,
+           fx.fix_message_jsonb ->> '100' AS fx_ex_destination,
+           fx.fix_message_jsonb ->> '143' AS target_location_id
+
     FROM tmp_606_jpm_str_ord_base b
-             JOIN lateral (select * from tmp_606_parent_mapping po
-                  where po.parent_order_id = b.lookup_parent_order_id
-                      AND po.create_date_id = b.create_date_id limit 1) po on true
+             JOIN lateral (select *
+                           from tmp_606_parent_mapping po
+                           where po.parent_order_id = b.lookup_parent_order_id
+                             AND po.create_date_id = b.create_date_id
+                           limit 1) po on true
              LEFT JOIN tmp_606_fix_mapping fx
                        ON fx.fix_message_id = b.fix_message_id
                            AND fx.create_date_id = b.create_date_id;
---     LEFT JOIN LATERAL (
---     SELECT j.fix_message ->> '439' AS so_cmta,
---            j.fix_message ->> '100' AS so_ex_dest,
---            j.fix_message ->> '143' AS so_target_location_id
---     FROM fix_capture.fix_message_json j
---     WHERE j.fix_message_id = b.fix_message_id
---       AND j.date_id = b.create_date_id
---       AND j.date_id BETWEEN l_start_date_id
---                         AND l_end_date_id
---     LIMIT 1
--- ) fx ON TRUE;
+
 
     GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
 
@@ -590,7 +565,7 @@ drop table if exists tmp_606_fix_mapping;
 -- on commit drop
     as
 
-select ex.exec_date_id,
+    select ex.exec_date_id,
            ex.exec_time,
            ex.order_id,
            ex.exec_id,
@@ -639,87 +614,87 @@ select ex.exec_date_id,
            tr.trade_record_id,
            tr.cmta                                    AS ftr_cmta,
            tr.exec_broker                             AS ftr_exec_broker
-          FROM tmp_606_jpm_str_ord s
+    FROM tmp_606_jpm_str_ord s
              JOIN LATERAL (
-                        SELECT ex.exec_date_id,
-                               ex.exec_time,
-                               ex.order_id,
-                               ex.exec_id,
-                               ex.exch_exec_id,
-                               ex.exec_broker,
-                               ex.contra_broker,
-                               ex.exec_type,
-                               ex.order_status,
-                               ex.last_qty,
-                               ex.last_px,
-                               ex.leaves_qty,
-                               ex.cum_qty,
-                               ex.is_busted,
-                               ex.bust_qty,
-                               ex.last_mkt,
-                               ex.exchange_id,
-                               ex.secondary_order_id,
-                               ex.secondary_exch_exec_id,
-                               ex.account_id,
-                               ex.fix_message_id,
-                               ex.auction_id,
-                               ex.match_qty,
-                               ex.match_px,
-                               ex.internal_component_type,
-                               ex.trade_liquidity_indicator
-                        FROM dwh.execution ex
-                        WHERE ex.order_id = s.order_id
-                          AND ex.exec_date_id = s.status_date_id
-                          AND ex.exec_date_id BETWEEN l_start_date_id
-                            AND l_end_date_id
-                          and (
-                            ex.order_status in ('1', '2', '4', '5', '8')
-                                or ex.exec_type in ('F', 'G')
-                            )
-                          and ex.exec_type <> 'y'
-                          and ex.is_parent_level = false
-                        offset 0
-                        ) ex on true
+        SELECT ex.exec_date_id,
+               ex.exec_time,
+               ex.order_id,
+               ex.exec_id,
+               ex.exch_exec_id,
+               ex.exec_broker,
+               ex.contra_broker,
+               ex.exec_type,
+               ex.order_status,
+               ex.last_qty,
+               ex.last_px,
+               ex.leaves_qty,
+               ex.cum_qty,
+               ex.is_busted,
+               ex.bust_qty,
+               ex.last_mkt,
+               ex.exchange_id,
+               ex.secondary_order_id,
+               ex.secondary_exch_exec_id,
+               ex.account_id,
+               ex.fix_message_id,
+               ex.auction_id,
+               ex.match_qty,
+               ex.match_px,
+               ex.internal_component_type,
+               ex.trade_liquidity_indicator
+        FROM dwh.execution ex
+        WHERE ex.order_id = s.order_id
+          AND ex.exec_date_id = s.status_date_id
+          AND ex.exec_date_id BETWEEN l_start_date_id
+            AND l_end_date_id
+          and (
+            ex.order_status in ('1', '2', '4', '5', '8')
+                or ex.exec_type in ('F', 'G')
+            )
+          and ex.exec_type <> 'y'
+          and ex.is_parent_level = false
+        offset 0
+        ) ex on true
              left join lateral (
-                            select min(tr.is_busted)                           as is_busted,
-                                   max(tr.cmta)                                as cmta,
-                                   max(tr.exec_broker)                         as exec_broker,
-                                   max(tr.exch_exec_id)                        as exch_exec_id,
-                                   max(tr.trade_record_id)                     as trade_record_id,
+        select min(tr.is_busted)                           as is_busted,
+               max(tr.cmta)                                as cmta,
+               max(tr.exec_broker)                         as exec_broker,
+               max(tr.exch_exec_id)                        as exch_exec_id,
+               max(tr.trade_record_id)                     as trade_record_id,
 
-                                   sum(ec.payment_for_order_flow_received)     as payment_for_order_flow_received,
+               sum(ec.payment_for_order_flow_received)     as payment_for_order_flow_received,
 
-                                   sum(ec.payment_for_profit_sharing_received) as payment_for_profit_sharing_received,
+               sum(ec.payment_for_profit_sharing_received) as payment_for_profit_sharing_received,
 
-                                   sum(ec.rebate_received_for_order_execution) as rebate_received_for_order_execution,
+               sum(ec.rebate_received_for_order_execution) as rebate_received_for_order_execution,
 
-                                   sum(ec.fee_paid_for_order_execution)        as fee_paid_for_order_execution,
+               sum(ec.fee_paid_for_order_execution)        as fee_paid_for_order_execution,
 
-                                   sum(ec.net_fee_rebate)                      as net_fee_rebate,
+               sum(ec.net_fee_rebate)                      as net_fee_rebate,
 
-                                   sum(ec.net_amount_paid_received)            as net_amount_paid_received,
+               sum(ec.net_amount_paid_received)            as net_amount_paid_received,
 
-                                   avg(ec.net_rate_per_share)                  as net_rate_per_share
-                            from dwh.flat_trade_record tr
-                                     left join eod_reports.ihs_markit_606_economic_fields ec
-                                               on ec.trade_record_id = tr.trade_record_id
-                                                   and ec.date_id = tr.date_id
-                                                   and ec.date_id between l_start_date_id and l_end_date_id
-                            where true
-                              and tr.date_id between l_start_date_id and l_end_date_id
-                              and tr.date_id = ex.exec_date_id
-                              and tr.order_id = s.parent_order_id
-                              and tr.secondary_order_id = s.client_order_id
-                              and tr.secondary_exch_exec_id = ex.exch_exec_id
-                              and tr.is_busted = 'N'
-                        ) tr on true and ex.exec_type IN ('F', 'G')
-                             left join dwh.d_exec_type et
-                                       on ex.exec_type = et.exec_type
-                             left join dwh.d_exchange e
-                                       on ex.exchange_id = e.exchange_id
-                                           and e.is_active = true
-                             left join dwh.d_order_status os
-                                       on ex.order_status::varchar = os.order_status;
+               avg(ec.net_rate_per_share)                  as net_rate_per_share
+        from dwh.flat_trade_record tr
+                 left join eod_reports.ihs_markit_606_economic_fields ec
+                           on ec.trade_record_id = tr.trade_record_id
+                               and ec.date_id = tr.date_id
+                               and ec.date_id between l_start_date_id and l_end_date_id
+        where true
+          and tr.date_id between l_start_date_id and l_end_date_id
+          and tr.date_id = ex.exec_date_id
+          and tr.order_id = s.parent_order_id
+          and tr.secondary_order_id = s.client_order_id
+          and tr.secondary_exch_exec_id = ex.exch_exec_id
+          and tr.is_busted = 'N'
+        ) tr on true and ex.exec_type IN ('F', 'G')
+             left join dwh.d_exec_type et
+                       on ex.exec_type = et.exec_type
+             left join dwh.d_exchange e
+                       on ex.exchange_id = e.exchange_id
+                           and e.is_active = true
+             left join dwh.d_order_status os
+                       on ex.order_status::varchar = os.order_status;
 
     get diagnostics l_row_cnt = row_count;
     raise notice 'l_row_cnt = %', l_row_cnt;
@@ -736,7 +711,6 @@ select ex.exec_date_id,
         with (parallel_workers = 4)
 -- on commit drop
     as
-
     select ex.exec_time,
            ex.order_id,
            ex.order_status
