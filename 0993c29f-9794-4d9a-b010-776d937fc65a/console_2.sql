@@ -153,24 +153,21 @@ begin
     DROP TABLE IF EXISTS tmp_606_fyc_parent_routed;
 
     CREATE TEMP TABLE tmp_606_fyc_parent_routed AS
-    SELECT b.order_id,
-           b.status_date_id,
-           to_char(f.routed_time, 'YYYYMMDD')::integer
-               AS order_routed_date_id
-    FROM (SELECT DISTINCT status_date_id, order_id
-          FROM tmp_606_fyc_base
-          WHERE is_parent = 1
-          ORDER BY status_date_id, order_id
-          OFFSET 0) b
+    SELECT DISTINCT on (b.status_date_id, b.order_id) status_date_id,
+                                                  order_id,
+                                                  to_char(f.routed_time, 'YYYYMMDD')::integer AS order_routed_date_id
+    FROM tmp_606_fyc_base b
              JOIN LATERAL (
-        SELECT f.routed_time
-        FROM data_marts.f_yield_capture f
-        WHERE f.order_id = b.order_id
-          AND f.status_date_id = b.status_date_id
-          AND f.status_date_id BETWEEN l_start_date_id
-            AND l_end_date_id
-        OFFSET 0
-        ) f ON TRUE;
+                            SELECT f.routed_time
+                            FROM data_marts.f_yield_capture f
+                            WHERE f.order_id = b.order_id
+                              AND f.status_date_id = b.status_date_id
+                              AND f.status_date_id BETWEEN l_start_date_id
+                                AND l_end_date_id
+                            OFFSET 0 limit 1
+                            ) f ON TRUE
+    WHERE is_parent = 1
+    ORDER BY status_date_id, order_id;
     get diagnostics l_row_cnt = row_count;
     select public.load_log(l_load_id, l_step_id, 'tmp_606_fyc_parent_routed', l_row_cnt, 'I')
     into l_step_id;
@@ -264,24 +261,6 @@ begin
     create temp table tmp_606_fix_mapping
         with (parallel_workers = 4)
         as
-    /*
-        SELECT str.fix_message_id,
-           str.create_date_id,
-           j.so_cmta,
-           j.so_ex_dest,
-           j.so_target_location_id
-    FROM tmp_606_jpm_str_ord_base str
-             join lateral (select j.fix_message_jsonb ->> '439' AS so_cmta,
-                                  j.fix_message_jsonb ->> '100' AS so_ex_dest,
-                                  j.fix_message_jsonb ->> '143' AS so_target_location_id
-                           from fix_capture.fix_message_json j
-                           where true
-                             AND j.date_id BETWEEN l_start_date_id AND l_end_date_id
-                             and str.fix_message_id = j.fix_message_id
-                             and str.create_date_id = j.date_id
-                           limit 1) j on true
-    where true;
-    */
     SELECT str.fix_message_id,
            str.create_date_id,
            j.so_cmta,
