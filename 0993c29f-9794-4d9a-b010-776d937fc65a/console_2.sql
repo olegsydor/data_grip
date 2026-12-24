@@ -29,8 +29,6 @@ declare
     l_gtc_start_date_id integer;
     l_load_id           integer;
     l_step_id           integer;
-    l_step_started_at   timestamptz;
-
 
 begin
 
@@ -210,8 +208,6 @@ begin
 -- AU1: Street orders base
 -- ============================================================
 
-    l_step_started_at := clock_timestamp();
-
     DROP TABLE IF EXISTS tmp_606_jpm_str_ord_base;
 
     CREATE TEMP TABLE tmp_606_jpm_str_ord_base AS
@@ -261,11 +257,7 @@ begin
     create index on tmp_606_jpm_str_ord_base (fix_message_id, create_date_id);
     analyze tmp_606_jpm_str_ord_base;
 
-    RAISE NOTICE 'AU1: Street orders base: % rows, duration: %',
-        l_row_cnt,
-        clock_timestamp() - l_step_started_at;
-
-    -- ============================================================
+-- ============================================================
 -- AU3.1: Distinct FIX message keys
 -- ============================================================
     drop table if exists tmp_606_fix_mapping;
@@ -301,12 +293,11 @@ begin
                                   j.fix_message_jsonb ->> '143' AS so_target_location_id
                            from fix_capture.fix_message_json j
                            where true
-                             AND j.date_id BETWEEN l_start_date_id AND l_end_date_id
-                             and str.fix_message_id = j.fix_message_id
-                             and str.create_date_id = j.date_id
+--                              AND j.date_id BETWEEN l_start_date_id AND l_end_date_id
+                             and j.date_id = str.create_date_id
+                             and j.fix_message_id = str.fix_message_id
                            limit 1) j on true
     where true;
-
 
     GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
 
@@ -317,12 +308,9 @@ begin
     select public.load_log(l_load_id, l_step_id, 'tmp_606_fix_mapping', l_row_cnt, 'I')
     into l_step_id;
 
-    -- ============================================================
+-- ============================================================
 -- AU2.1: Distinct parent keys
 -- ============================================================
-
-    l_step_started_at := clock_timestamp();
-
     DROP TABLE IF EXISTS tmp_606_parent_keys;
 
     CREATE TEMP TABLE tmp_606_parent_keys AS
@@ -334,18 +322,11 @@ begin
 
     ANALYZE tmp_606_parent_keys;
 
-
-    RAISE NOTICE 'AU2.1: Parent keys: % rows, duration: %',
-        l_row_cnt,
-        clock_timestamp() - l_step_started_at;
-
     select public.load_log(l_load_id, l_step_id, 'tmp_606_parent_keys', l_row_cnt, 'I')
     into l_step_id;
     -- ============================================================
 -- AU2.2: Parent order mapping
 -- ============================================================
-
-    l_step_started_at := clock_timestamp();
 
     DROP TABLE IF EXISTS tmp_606_parent_mapping;
 
@@ -386,51 +367,9 @@ begin
 
     ANALYZE tmp_606_parent_mapping;
 
-    RAISE NOTICE 'AU2.2: Parent mapping: % rows, duration: %',
-        l_row_cnt,
-        clock_timestamp() - l_step_started_at;
-
-    /*
-        -- ============================================================
-    -- AU3.1: Distinct FIX message keys
-    -- ============================================================
-
-        l_step_started_at := clock_timestamp();
-
-        DROP TABLE IF EXISTS tmp_606_fix_mapping;
-
-        CREATE TEMP TABLE tmp_606_fix_mapping AS
-        SELECT distinct on (k.fix_message_id, k.create_date_id)
-               k.fix_message_id,
-               k.create_date_id,
-               j.fix_message_jsonb ->> '439' AS so_cmta,
-               j.fix_message_jsonb ->> '100' AS so_ex_dest,
-               j.fix_message_jsonb ->> '143' AS so_target_location_id
-        FROM tmp_606_jpm_str_ord_base k
-                 join fix_capture.fix_message_json j
-                      on j.fix_message_id = k.fix_message_id
-                          AND j.date_id = k.create_date_id
-                          AND j.date_id BETWEEN l_start_date_id
-                             AND l_end_date_id
-        WHERE k.fix_message_id IS NOT NULL
-        AND j.date_id BETWEEN l_start_date_id
-                             AND l_end_date_id;
-
-        GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
-        create index on tmp_606_fix_mapping (fix_message_id, create_date_id);
-        ANALYZE tmp_606_fix_mapping;
-
-        RAISE NOTICE 'AU3.1: FIX keys: % rows, duration: %',
-            l_row_cnt,
-            clock_timestamp() - l_step_started_at;
-        select public.load_log(l_load_id, l_step_id, 'tmp_606_fix_mapping', l_row_cnt, 'I')
-        into l_step_id;
-    */
-    -- ============================================================
+-- ============================================================
 -- AU4: Final street orders assembly
 -- ============================================================
-
-    l_step_started_at := clock_timestamp();
 
     DROP TABLE IF EXISTS tmp_606_jpm_str_ord;
 
@@ -477,17 +416,7 @@ begin
              LEFT JOIN tmp_606_fix_mapping fx
                        ON fx.fix_message_id = b.fix_message_id
                            AND fx.create_date_id = b.create_date_id;
-    --     LEFT JOIN LATERAL (
---     SELECT j.fix_message ->> '439' AS so_cmta,
---            j.fix_message ->> '100' AS so_ex_dest,
---            j.fix_message ->> '143' AS so_target_location_id
---     FROM fix_capture.fix_message_json j
---     WHERE j.fix_message_id = b.fix_message_id
---       AND j.date_id = b.create_date_id
---       AND j.date_id BETWEEN l_start_date_id
---                         AND l_end_date_id
---     LIMIT 1
--- ) fx ON TRUE;
+
 
     GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
 
@@ -503,12 +432,7 @@ begin
     DROP TABLE tmp_606_parent_mapping;
     DROP TABLE tmp_606_fix_mapping;
 
-    RAISE NOTICE 'AU4: Street orders assembled: % rows, duration: %',
-        l_row_cnt,
-        clock_timestamp() - l_step_started_at;
-
-
-    -- ============================================================
+-- ============================================================
 -- Original report logging
 -- ============================================================
 
