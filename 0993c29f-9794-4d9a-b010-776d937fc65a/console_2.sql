@@ -1,8 +1,8 @@
 SELECT *
-FROM trash.so_report_ihs_markit_606a_jpm_execution_report2(
+FROM trash.so_report_ihs_markit_606a_jpm_execution_report(
         p_trading_firm_ids => ARRAY ['jpmemm'],
         p_start_date_id => 20261101,
-        p_end_date_id => 20261130
+        p_end_date_id => 20261110
      );
 
 
