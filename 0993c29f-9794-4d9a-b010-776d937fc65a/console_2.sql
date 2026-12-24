@@ -1,6 +1,6 @@
-select *
-from trash.so_report_ihs_markit_606a_jpm_execution_report2(
-        p_trading_firm_ids => array ['jpmemm'],
+SELECT *
+FROM trash.so_report_ihs_markit_606a_jpm_execution_report2(
+        p_trading_firm_ids => ARRAY ['jpmemm'],
         p_start_date_id => 20261101,
         p_end_date_id => 20261130
      );
@@ -290,18 +290,23 @@ begin
                            limit 1) j on true
     where true;
     */
-    select str.fix_message_id,
+    SELECT str.fix_message_id,
            str.create_date_id,
-           j.fix_message_jsonb
-    from tmp_606_jpm_str_ord_base str
-             join lateral (select j.fix_message_jsonb
+           j.so_cmta,
+           j.so_ex_dest,
+           j.so_target_location_id
+    FROM tmp_606_jpm_str_ord_base str
+             join lateral (select j.fix_message_jsonb ->> '439' AS so_cmta,
+                                  j.fix_message_jsonb ->> '100' AS so_ex_dest,
+                                  j.fix_message_jsonb ->> '143' AS so_target_location_id
                            from fix_capture.fix_message_json j
                            where true
-                             and j.date_id between l_start_date_id and l_end_date_id
-                             and j.fix_message_id = str.fix_message_id
-                             and j.date_id = str.create_date_id
+                             AND j.date_id BETWEEN l_start_date_id AND l_end_date_id
+                             and str.fix_message_id = j.fix_message_id
+                             and str.create_date_id = j.date_id
                            limit 1) j on true
     where true;
+
 
     GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
 
@@ -385,6 +390,42 @@ begin
         l_row_cnt,
         clock_timestamp() - l_step_started_at;
 
+    /*
+        -- ============================================================
+    -- AU3.1: Distinct FIX message keys
+    -- ============================================================
+
+        l_step_started_at := clock_timestamp();
+
+        DROP TABLE IF EXISTS tmp_606_fix_mapping;
+
+        CREATE TEMP TABLE tmp_606_fix_mapping AS
+        SELECT distinct on (k.fix_message_id, k.create_date_id)
+               k.fix_message_id,
+               k.create_date_id,
+               j.fix_message_jsonb ->> '439' AS so_cmta,
+               j.fix_message_jsonb ->> '100' AS so_ex_dest,
+               j.fix_message_jsonb ->> '143' AS so_target_location_id
+        FROM tmp_606_jpm_str_ord_base k
+                 join fix_capture.fix_message_json j
+                      on j.fix_message_id = k.fix_message_id
+                          AND j.date_id = k.create_date_id
+                          AND j.date_id BETWEEN l_start_date_id
+                             AND l_end_date_id
+        WHERE k.fix_message_id IS NOT NULL
+        AND j.date_id BETWEEN l_start_date_id
+                             AND l_end_date_id;
+
+        GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
+        create index on tmp_606_fix_mapping (fix_message_id, create_date_id);
+        ANALYZE tmp_606_fix_mapping;
+
+        RAISE NOTICE 'AU3.1: FIX keys: % rows, duration: %',
+            l_row_cnt,
+            clock_timestamp() - l_step_started_at;
+        select public.load_log(l_load_id, l_step_id, 'tmp_606_fix_mapping', l_row_cnt, 'I')
+        into l_step_id;
+    */
     -- ============================================================
 -- AU4: Final street orders assembly
 -- ============================================================
@@ -423,14 +464,10 @@ begin
            b.time_in_force_id,
            b.account_id,
            b.client_id_text,
---            fx.so_cmta               AS cmta,
-           fx.fix_message_jsonb ->> '439' AS cmta,
+           fx.so_cmta               AS cmta,
            b.opt_exec_broker_id,
---            fx.so_ex_dest            AS fx_ex_destination,
---            fx.so_target_location_id AS target_location_id,
-           fx.fix_message_jsonb ->> '100' AS fx_ex_destination,
-           fx.fix_message_jsonb ->> '143' AS target_location_id
-
+           fx.so_ex_dest            AS fx_ex_destination,
+           fx.so_target_location_id AS target_location_id
     FROM tmp_606_jpm_str_ord_base b
              JOIN lateral (select *
                            from tmp_606_parent_mapping po
@@ -440,7 +477,17 @@ begin
              LEFT JOIN tmp_606_fix_mapping fx
                        ON fx.fix_message_id = b.fix_message_id
                            AND fx.create_date_id = b.create_date_id;
-
+    --     LEFT JOIN LATERAL (
+--     SELECT j.fix_message ->> '439' AS so_cmta,
+--            j.fix_message ->> '100' AS so_ex_dest,
+--            j.fix_message ->> '143' AS so_target_location_id
+--     FROM fix_capture.fix_message_json j
+--     WHERE j.fix_message_id = b.fix_message_id
+--       AND j.date_id = b.create_date_id
+--       AND j.date_id BETWEEN l_start_date_id
+--                         AND l_end_date_id
+--     LIMIT 1
+-- ) fx ON TRUE;
 
     GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
 
