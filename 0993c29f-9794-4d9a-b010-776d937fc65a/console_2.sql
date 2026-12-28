@@ -2,7 +2,7 @@ SELECT *
 FROM trash.so_report_ihs_markit_606a_jpm_execution_report(
         p_trading_firm_ids => ARRAY ['jpmemm'],
         p_start_date_id => 20261201,
-        p_end_date_id => 20261210
+        p_end_date_id => 20261215
      );
 
 
