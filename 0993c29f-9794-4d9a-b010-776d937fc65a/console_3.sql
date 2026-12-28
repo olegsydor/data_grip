@@ -383,24 +383,6 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) fx ON TRUE;
 
-/*
-    DROP TABLE IF EXISTS tmp_606_fix_mapping;
-
-    CREATE TEMP TABLE tmp_606_fix_mapping AS
-    SELECT k.fix_message_id,
-           k.create_date_id,
-           j.fix_message_jsonb ->> '439' AS so_cmta,
-           j.fix_message_jsonb ->> '100' AS so_ex_dest,
-           j.fix_message_jsonb ->> '143' AS so_target_location_id
-    FROM tmp_606_fix_keys k
-             LEFT JOIN fix_capture.fix_message_json j
-                       on j.fix_message_id = k.fix_message_id
-                           AND j.date_id = k.create_date_id
-                           AND j.date_id BETWEEN l_start_date_id
-                              AND l_end_date_id;
-
-GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
-*/
 ANALYZE tmp_606_fix_mapping;
    select public.load_log(l_load_id, l_step_id, 'tmp_606_fix_mapping', l_row_cnt, 'I')
     into l_step_id;
@@ -561,6 +543,7 @@ INTO l_step_id;
         from fix_capture.fix_message_json j
         where j.fix_message_id = po.fix_message_id
           and j.date_id= po.create_date_id
+          and j.date_id between l_start_date_id and l_end_date_id
         limit 1
         ) fx on true
     where f.is_parent = 1;
