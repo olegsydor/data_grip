@@ -157,7 +157,8 @@ FROM (
     WHERE is_parent = 1
     ORDER BY status_date_id, order_id
     OFFSET 0
-) b;
+) b
+;
 get diagnostics l_row_cnt = row_count;
     select public.load_log(l_load_id, l_step_id, 'tmp_606_fyc_parent_routed', l_row_cnt, 'I')
     into l_step_id;
@@ -383,6 +384,7 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) fx ON TRUE;
 
+
 ANALYZE tmp_606_fix_mapping;
    select public.load_log(l_load_id, l_step_id, 'tmp_606_fix_mapping', l_row_cnt, 'I')
     into l_step_id;
@@ -542,8 +544,10 @@ INTO l_step_id;
                j.fix_message ->> '143' AS po_target_location_id
         from fix_capture.fix_message_json j
         where j.fix_message_id = po.fix_message_id
-          and j.date_id= po.create_date_id
-          and j.date_id between l_start_date_id and l_end_date_id
+--           and j.date_id between f.order_routed_date_id
+--             and po.create_date_id
+          and j.date_id between l_gtc_start_date_id
+            and l_end_date_id
         limit 1
         ) fx on true
     where f.is_parent = 1;
