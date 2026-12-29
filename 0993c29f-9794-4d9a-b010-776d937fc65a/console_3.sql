@@ -1,3 +1,18 @@
+LOAD 'auto_explain';
+
+SET client_min_messages = notice;
+SET auto_explain.log_min_duration = '5s';
+SET auto_explain.log_analyze = on;
+SET auto_explain.log_buffers = on;
+SET auto_explain.log_timing = off;
+SET auto_explain.log_nested_statements = on;
+SET auto_explain.log_verbose = off;
+SET auto_explain.log_format = 'text';
+SET auto_explain.log_level = 'notice';
+SET auto_explain.sample_rate = 1;
+
+SHOW track_io_timing;
+
 SELECT *
 FROM trash.so_report_ihs_markit_606a_jpm_execution_report3(
         p_trading_firm_ids => ARRAY ['jpmemm'],
@@ -122,9 +137,9 @@ begin
     into l_step_id;
 
     --  street  FYC  temp  table
-   DROP TABLE IF EXISTS tmp_606_fyc_base;
+DROP TABLE IF EXISTS tmp_606_jpm_fyc_both_ord;
 
-CREATE TEMP TABLE tmp_606_fyc_base AS
+CREATE TEMP TABLE tmp_606_jpm_fyc_both_ord AS
 SELECT f.order_id,
        f.status_date_id,
        f.instrument_type_id,
@@ -139,54 +154,10 @@ JOIN data_marts.f_yield_capture f
     ON f.account_id = ac.account_id
 WHERE f.status_date_id BETWEEN l_start_date_id
                            AND l_end_date_id;
-get diagnostics l_row_cnt = row_count;
-    select public.load_log(l_load_id, l_step_id, 'tmp_606_fyc_base', l_row_cnt, 'I')
-    into l_step_id;
-ANALYZE tmp_606_fyc_base;
 
-
-DROP TABLE IF EXISTS tmp_606_fyc_parent_routed;
-
-CREATE TEMP TABLE tmp_606_fyc_parent_routed AS
-SELECT b.order_id,
-       b.status_date_id
-FROM (
-    SELECT DISTINCT order_id,
-                    status_date_id
-    FROM tmp_606_fyc_base
-    WHERE is_parent = 1
-    ORDER BY status_date_id, order_id
-    OFFSET 0
-) b
-;
-get diagnostics l_row_cnt = row_count;
-    select public.load_log(l_load_id, l_step_id, 'tmp_606_fyc_parent_routed', l_row_cnt, 'I')
-    into l_step_id;
-ANALYZE tmp_606_fyc_parent_routed;
-
-
-DROP TABLE IF EXISTS tmp_606_jpm_fyc_both_ord;
-
-CREATE TEMP TABLE tmp_606_jpm_fyc_both_ord AS
-SELECT b.order_id,
-       b.status_date_id,
-       b.instrument_type_id,
-       b.is_parent,
-       b.parent_order_id,
-       b.trading_firm_id
-FROM tmp_606_fyc_base b
-LEFT JOIN tmp_606_fyc_parent_routed r
-    ON r.order_id = b.order_id
-   AND r.status_date_id = b.status_date_id
-   AND b.is_parent = 1;
-
-    get diagnostics l_row_cnt = row_count;
-    raise notice 'l_row_cnt = %', l_row_cnt;
+GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
 
 ANALYZE tmp_606_jpm_fyc_both_ord;
-
-DROP TABLE tmp_606_fyc_parent_routed;
-DROP TABLE tmp_606_fyc_base;
 
     analyze tmp_606_jpm_fyc_both_ord;
 
@@ -538,18 +509,17 @@ INTO l_step_id;
          limit 1)
         limit 1
         ) po on true
-             left join lateral (
-        select j.fix_message ->> '439' AS po_cmta,
-               j.fix_message ->> '100' AS po_ex_dest,
-               j.fix_message ->> '143' AS po_target_location_id
-        from fix_capture.fix_message_json j
-        where j.fix_message_id = po.fix_message_id
---           and j.date_id between f.order_routed_date_id
---             and po.create_date_id
-          and j.date_id between l_gtc_start_date_id
-            and l_end_date_id
-        limit 1
-        ) fx on true
+            LEFT JOIN LATERAL (
+    SELECT j.fix_message_jsonb ->> '439' AS po_cmta,
+           j.fix_message_jsonb ->> '100' AS po_ex_dest,
+           j.fix_message_jsonb ->> '143' AS po_target_location_id
+    FROM fix_capture.fix_message_json j
+    WHERE j.fix_message_id = po.fix_message_id
+      AND j.date_id = po.create_date_id
+      AND j.date_id BETWEEN l_gtc_start_date_id
+                        AND l_end_date_id
+    LIMIT 1
+) fx ON TRUE
     where f.is_parent = 1;
 
     get diagnostics l_row_cnt = row_count;
