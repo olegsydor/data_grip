@@ -17,7 +17,7 @@ SELECT *
 FROM trash.so_report_ihs_markit_606a_jpm_execution_report4(
         p_trading_firm_ids => ARRAY ['jpmemm'],
         p_start_date_id => 20261201,
-        p_end_date_id => 20261202
+        p_end_date_id => 20261210
      );
 
 
@@ -372,7 +372,7 @@ LEFT JOIN LATERAL (
 ANALYZE tmp_606_fix_mapping;
    select public.load_log(l_load_id, l_step_id, 'tmp_606_fix_mapping', l_row_cnt, 'I')
     into l_step_id;
-DROP TABLE tmp_606_fix_keys;
+-- DROP TABLE tmp_606_fix_keys;
 
 RAISE NOTICE 'AU3.3: Sorted FIX mapping: % rows, duration: %',
     l_row_cnt,
