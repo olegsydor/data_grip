@@ -1,3 +1,18 @@
+
+LOAD 'auto_explain';
+
+SET client_min_messages = notice;
+SET auto_explain.log_min_duration = '5s';
+SET auto_explain.log_analyze = on;
+SET auto_explain.log_buffers = on;
+SET auto_explain.log_timing = off;
+SET auto_explain.log_nested_statements = on;
+SET auto_explain.log_verbose = off;
+SET auto_explain.log_format = 'text';
+SET auto_explain.log_level = 'notice';
+SET auto_explain.sample_rate = 1;
+
+SHOW track_io_timing;
 SELECT *
 FROM trash.so_report_ihs_markit_606a_jpm_execution_report4(
         p_trading_firm_ids => ARRAY ['jpmemm'],
@@ -6,6 +21,15 @@ FROM trash.so_report_ihs_markit_606a_jpm_execution_report4(
      );
 
 
+SELECT *
+FROM trash.so_report_ihs_markit_606a_jpm_execution_report4(
+    p_trading_firm_ids => ARRAY['jpmemm'],
+    p_start_date_id    => 20261101,
+    p_end_date_id      => 20261130
+);
+CREATE TABLE trash.t_result_report4 AS
+SELECT *
+FROM t_result;
 -- DROP FUNCTION trash.so_report_ihs_markit_606a_jpm_execution_report4(int4, int4, _varchar, _int8);
 
 CREATE OR REPLACE FUNCTION trash.so_report_ihs_markit_606a_jpm_execution_report4(p_start_date_id integer DEFAULT NULL::integer, p_end_date_id integer DEFAULT NULL::integer, p_trading_firm_ids character varying[] DEFAULT '{}'::character varying[], p_account_ids bigint[] DEFAULT '{}'::bigint[])
@@ -302,7 +326,7 @@ WHERE b.fix_message_id IS NOT NULL
        ac.opt_is_fix_clfirm_processed IS DISTINCT FROM 'Y'
        OR b.ex_destination = 'BRKPT'
   );
-
+GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
 ANALYZE tmp_606_fix_keys;
 
 RAISE NOTICE 'AU3.1: FIX keys: % rows, duration: %',
@@ -1276,3 +1300,21 @@ LEFT JOIN tmp_606_exec_instruction xi
 end;
 $function$
 ;
+
+SELECT 'parent_keys' AS table_name, count(*)
+FROM tmp_606_parent_keys
+
+UNION ALL
+
+SELECT 'parent_mapping', count(*)
+FROM tmp_606_parent_mapping
+
+UNION ALL
+
+SELECT 'fix_keys', count(*)
+FROM tmp_606_fix_keys
+
+UNION ALL
+
+SELECT 'fix_mapping', count(*)
+FROM tmp_606_fix_mapping;
