@@ -24,8 +24,8 @@ FROM trash.so_report_ihs_markit_606a_jpm_execution_report4(
 SELECT *
 FROM trash.so_report_ihs_markit_606a_jpm_execution_report4(
     p_trading_firm_ids => ARRAY['jpmemm'],
-    p_start_date_id    => 20261101,
-    p_end_date_id      => 20261130
+    p_start_date_id    => 20261001,
+    p_end_date_id      => 20261030
 );
 CREATE TABLE trash.t_result_report4 AS
 SELECT *
@@ -168,7 +168,6 @@ GET DIAGNOSTICS l_row_cnt = ROW_COUNT;
 
 ANALYZE tmp_606_jpm_fyc_both_ord;
 
-    analyze tmp_606_jpm_fyc_both_ord;
 
     select public.load_log(l_load_id, l_step_id, 'Both FYC orders insert into tmp', l_row_cnt, 'I')
     into l_step_id;
